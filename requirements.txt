@@ -1,7 +1,2 @@
-fastapi
 httpx
-google-genai
-numpy
-pydantic
-pillow
-matplotlib
+Pillow
