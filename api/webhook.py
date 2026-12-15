@@ -16,7 +16,6 @@ TELEGRAM_API_URL = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 # ==========================================
 def parse_image_with_gemini(img_bytes: bytes) -> dict:
     b64_img = base64.b64encode(img_bytes).decode("utf-8")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
 
     prompt = """
     Bạn là kỹ sư kết cấu chuyên về Sức bền vật liệu.
@@ -49,12 +48,24 @@ def parse_image_with_gemini(img_bytes: bytes) -> dict:
         }
     }
 
+    models_to_try = [
+        "gemini-2.0-flash",
+        "gemini-2.5-pro",
+        "gemini-1.5-flash"
+    ]
+
+    last_error = None
     with httpx.Client(timeout=25.0) as client:
-        resp = client.post(url, json=payload)
-        resp.raise_for_status()
-        result = resp.json()
-        text = result["candidates"][0]["content"]["parts"][0]["text"]
-        return json.loads(text)
+        for model_name in models_to_try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            resp = client.post(url, json=payload)
+            if resp.status_code == 200:
+                result = resp.json()
+                text = result["candidates"][0]["content"]["parts"][0]["text"]
+                return json.loads(text)
+            last_error = f"{model_name}: {resp.status_code} - {resp.text}"
+
+    raise RuntimeError(last_error)
 
 # ==========================================
 # 2. GIẢI HỆ PHƯƠNG TRÌNH FEM 2D THUẦN PYTHON
@@ -248,7 +259,6 @@ def solve_structure(model: dict):
             base_pts = [to_px(x1 + x * c, y1 + x * s) for x in xs]
             diag_pts = []
             for idx_p, (bx, by) in enumerate(base_pts):
-                # Vector pháp tuyến trên màn hình (y hướng xuống)
                 nx, ny = -s, -c
                 diag_pts.append((bx + arr[idx_p] * amp_px * nx, by + arr[idx_p] * amp_px * ny))
 
