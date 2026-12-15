@@ -36,11 +36,6 @@ def get_math_font(size: int = 20):
     return ImageFont.load_default()
 
 def draw_math_text(draw: ImageDraw.ImageDraw, pos: tuple, text: str, font_size: int = 19, fill=(25, 25, 25)):
-    """
-    Vẽ chuỗi toán học hỗ trợ:
-    - Chỉ số dưới: _{...} hoặc _x  (ví dụ: M_{x}, O_{1}, ∑M_{/O1})
-    - Chỉ số trên (mũ): ^{...} hoặc ^2 (ví dụ: z^{2}, M_{P}^{0})
-    """
     x, y = pos
     f_main = get_math_font(font_size)
     f_sub = get_math_font(max(11, int(font_size * 0.68)))
@@ -91,7 +86,7 @@ def wrap_math_lines(text: str, max_chars: int = 86) -> list:
     return lines or [""]
 
 # ==========================================
-# 1. GỌI GEMINI REST API ĐỌC ẢNH SƠ ĐỒ TÍNH
+# 1. GỌI GEMINI REST API ĐỌC ẢNH SƠ ĐỒ TÍNH (CHAIN-OF-THOUGHT OCR)
 # ==========================================
 def get_available_models(client: httpx.Client) -> list:
     list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
@@ -135,20 +130,35 @@ def call_gemini_raw(payload: dict) -> str:
             last_error = f"{model_name}: {resp.status_code} - {resp.text[:180]}"
     raise RuntimeError(last_error or "Gemini không trả về nội dung.")
 
+def normalize_beam_coords(data: dict) -> dict:
+    nodes = data.get("nodes", [])
+    elements = data.get("elements", [])
+    if nodes and elements and all(abs(n.get("y", 0.0)) < 1e-6 for n in nodes):
+        node_by_id = {n["id"]: n for n in nodes}
+        node_by_id[elements[0]["node_start"]]["x"] = 0.0
+        for el in elements:
+            L_val = el.get("length")
+            if L_val is not None and float(L_val) > 0:
+                x_start = node_by_id[el["node_start"]]["x"]
+                node_by_id[el["node_end"]]["x"] = round(x_start + float(L_val), 4)
+    return data
+
 def parse_image_with_gemini(img_bytes: bytes) -> dict:
     b64_img = base64.b64encode(img_bytes).decode("utf-8")
     prompt = """
     Bạn là kỹ sư kết cấu chuyên về Sức bền vật liệu.
-    Hãy đọc CẨN THẬN từng con số kích thước chiều dài, lực tập trung P, tải phân bố q, momen M trên ảnh và trả về DUY NHẤT một JSON hợp lệ (không markdown) theo đúng cấu trúc:
+    Bước 1: Đọc nguyên văn TẤT CẢ các nhãn chữ và số xuất hiện trên hình (ví dụ: "M = 20 kN.m", "q = 5 kN/m", "P = 10 kN", "2m", "2m", "1m") và ghi vào mảng "ocr_texts" để đối chiếu chính xác tuyệt đối từng chữ số (không tự ý nhân hay chia tỷ lệ các số).
+    Bước 2: Chuyển đổi đúng các giá trị đã đọc ở Bước 1 sang mô hình kết cấu JSON hợp lệ (không markdown):
     {
+      "ocr_texts": ["M = 20 kN.m", "q = 5 kN/m", "P = 10 kN", "2m", "2m", "1m"],
       "nodes": [{"id": 1, "x": 0.0, "y": 0.0, "label": "A"}],
       "elements": [{"node_start": 1, "node_end": 2, "length": 2.0}],
       "supports": [{"node_id": 1, "type": "fixed"}],
-      "point_loads": [{"node_id": 2, "Fx": 0.0, "Fy": -10.0, "Mz": 20.0}],
+      "point_loads": [{"node_id": 2, "Fx": 0.0, "Fy": 0.0, "Mz": 20.0}, {"node_id": 4, "Fx": 0.0, "Fy": -10.0, "Mz": 0.0}],
       "distributed_loads": [{"element_id": 2, "q": -5.0}]
     }
     Quy ước bắt buộc:
-    - Đọc chính xác từng số ghi trên đường kích thước (ví dụ: 2m -> 2.0, 1m -> 1.0) và ghi vào "length" của từng phần tử, đồng thời tính tọa độ x cộng dồn chính xác từ trái sang phải bắt đầu từ x = 0.0.
+    - Giá trị số trong "length", "Fy", "Mz", "q" PHẢI khớp 100% với các con số trong "ocr_texts".
     - Loại gối (type): chỉ dùng "hinged" (gối cố định), "roll" (gối di động), hoặc "fixed" (ngàm).
     - Nếu trên hình có ký hiệu tên điểm (A, B, C, D...), ghi vào trường "label" của nút tương ứng.
     - Lực hướng xuống là ÂM (-), hướng lên là DƯƠNG (+). Lực sang phải là DƯƠNG (+), sang trái là ÂM (-).
@@ -165,19 +175,7 @@ def parse_image_with_gemini(img_bytes: bytes) -> dict:
         "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"}
     }
     data = json.loads(call_gemini_raw(payload))
-
-    # Chuẩn hóa lại tọa độ x theo đúng "length" nếu là dầm ngang (y == 0) để tránh AI cộng nhầm
-    nodes = data.get("nodes", [])
-    elements = data.get("elements", [])
-    if nodes and elements and all(abs(n.get("y", 0.0)) < 1e-6 for n in nodes):
-        node_by_id = {n["id"]: n for n in nodes}
-        node_by_id[elements[0]["node_start"]]["x"] = 0.0
-        for el in elements:
-            L_val = el.get("length")
-            if L_val is not None and float(L_val) > 0:
-                x_start = node_by_id[el["node_start"]]["x"]
-                node_by_id[el["node_end"]]["x"] = round(x_start + float(L_val), 4)
-    return data
+    return normalize_beam_coords(data)
 
 # ==========================================
 # 2. VẼ SƠ ĐỒ TÁCH PHẦN MẶT CẮT (FREE BODY DIAGRAM)
@@ -597,8 +595,20 @@ def solve_structure(model: dict):
         })
 
     seg_str = " | ".join([f"{er['L']:.2f}m" for er in elem_results])
+    loads_summary = []
+    for pl in model.get("point_loads", []):
+        if abs(pl.get("Fy", 0.0)) > 1e-4:
+            loads_summary.append(f"P(N{pl['node_id']})={pl['Fy']}kN")
+        if abs(pl.get("Mz", 0.0)) > 1e-4:
+            loads_summary.append(f"M(N{pl['node_id']})={pl['Mz']}kNm")
+    for dl in model.get("distributed_loads", []):
+        if abs(dl.get("q", 0.0)) > 1e-4:
+            loads_summary.append(f"q(đoạn {dl['element_id']})={dl['q']}kN/m")
+    loads_str = ", ".join(loads_summary) if loads_summary else "Không có"
+
     lines = [
-        f"📐 *Kích thước AI đọc được:* `{seg_str}`",
+        f"📐 *Kích thước AI đọc:* `{seg_str}`",
+        f"⚡ *Tải trọng AI đọc:* `{loads_str}`",
         f"✅ *KẾT QUẢ PHẢN LỰC GỐI TỰA* (Hệ {'tĩnh định' if hyperstatic_deg == 0 else f'siêu tĩnh bậc {hyperstatic_deg}'}):"
     ]
     reactions_info = []
@@ -609,6 +619,7 @@ def solve_structure(model: dict):
         rm = R_global[3*idx+2] if (3*idx+2) in fixed_dofs else 0.0
         lines.append(f"• Nút {sup['node_id']} ({sup['type']}): Fx = `{rx:.2f}` kN | Fy = `{ry:.2f}` kN | M = `{rm:.2f}` kNm")
         reactions_info.append({"node_id": sup["node_id"], "type": sup["type"], "Fx": rx, "Fy": ry, "M": rm})
+    lines.append("\n💡 _Nếu AI đọc nhầm số do ảnh mờ, hãy nhắn:_ `sua P=-10` _,_ `sua q=-5` _,_ `sua M=20` _hoặc_ `sua L=2,2,1`")
     reaction_text = "\n".join(lines)
 
     blocks = build_structured_blocks(
@@ -786,6 +797,36 @@ def build_solution_pdf(blocks: list, images: dict) -> bytes:
     pages[0].save(pdf_buf, format="PDF", save_all=True, append_images=pages[1:])
     return pdf_buf.getvalue()
 
+def send_solution_to_chat(client: httpx.Client, chat_id: int, parsed_model: dict):
+    reaction_text, images, _ = solve_structure(parsed_model)
+    with open(f"/tmp/sbvl_{chat_id}.json", "w", encoding="utf-8") as f:
+        json.dump({"model": parsed_model}, f, ensure_ascii=False)
+
+    media = [
+        {"type": "photo", "media": "attach://sodo.png", "caption": "1. Sơ đồ tính AI nhận diện"},
+        {"type": "photo", "media": "attach://lucdoc_N.png", "caption": "2. Biểu đồ lực dọc (N)"},
+        {"type": "photo", "media": "attach://luccat_Q.png", "caption": "3. Biểu đồ lực cắt (Q)"},
+        {"type": "photo", "media": "attach://momen_M.png", "caption": "4. Biểu đồ momen uốn (M)"},
+    ]
+    files = {name: (name, img_data, "image/png") for name, img_data in images.items()}
+    client.post(
+        f"{TELEGRAM_API_URL}/sendMediaGroup",
+        data={"chat_id": str(chat_id), "media": json.dumps(media)},
+        files=files
+    )
+
+    reply_markup = {
+        "inline_keyboard": [[
+            {"text": "📄 Xem thuyết minh lời giải (PDF)", "callback_data": "export_pdf"}
+        ]]
+    }
+    client.post(f"{TELEGRAM_API_URL}/sendMessage", json={
+        "chat_id": chat_id,
+        "text": reaction_text,
+        "parse_mode": "Markdown",
+        "reply_markup": reply_markup
+    })
+
 # ==========================================
 # 5. SERVERLESS HANDLER CHUẨN CỦA VERCEL
 # ==========================================
@@ -794,7 +835,7 @@ class handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-type", "application/json")
         self.end_headers()
-        self.wfile.write(json.dumps({"status": "SBVL AI Bot with Math Symbols & Section Cuts is running!"}).encode())
+        self.wfile.write(json.dumps({"status": "SBVL AI Bot with CoT OCR & Quick Edit is running!"}).encode())
 
     def do_POST(self):
         content_length = int(self.headers.get("Content-Length", 0))
@@ -837,6 +878,7 @@ class handler(BaseHTTPRequestHandler):
             elif "message" in data:
                 message = data["message"]
                 chat_id = message["chat"]["id"]
+                txt = message.get("text", "").strip()
 
                 if "photo" in message:
                     client.post(f"{TELEGRAM_API_URL}/sendMessage", json={
@@ -850,41 +892,51 @@ class handler(BaseHTTPRequestHandler):
                         img_bytes = client.get(f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{file_path}").content
 
                         parsed_model = parse_image_with_gemini(img_bytes)
-                        reaction_text, images, _ = solve_structure(parsed_model)
-
-                        with open(f"/tmp/sbvl_{chat_id}.json", "w", encoding="utf-8") as f:
-                            json.dump({"model": parsed_model}, f, ensure_ascii=False)
-
-                        media = [
-                            {"type": "photo", "media": "attach://sodo.png", "caption": "1. Sơ đồ tính AI nhận diện"},
-                            {"type": "photo", "media": "attach://lucdoc_N.png", "caption": "2. Biểu đồ lực dọc (N)"},
-                            {"type": "photo", "media": "attach://luccat_Q.png", "caption": "3. Biểu đồ lực cắt (Q)"},
-                            {"type": "photo", "media": "attach://momen_M.png", "caption": "4. Biểu đồ momen uốn (M)"},
-                        ]
-                        files = {name: (name, img_data, "image/png") for name, img_data in images.items()}
-                        client.post(
-                            f"{TELEGRAM_API_URL}/sendMediaGroup",
-                            data={"chat_id": str(chat_id), "media": json.dumps(media)},
-                            files=files
-                        )
-
-                        reply_markup = {
-                            "inline_keyboard": [[
-                                {"text": "📄 Xem thuyết minh lời giải (PDF)", "callback_data": "export_pdf"}
-                            ]]
-                        }
-                        client.post(f"{TELEGRAM_API_URL}/sendMessage", json={
-                            "chat_id": chat_id,
-                            "text": reaction_text,
-                            "parse_mode": "Markdown",
-                            "reply_markup": reply_markup
-                        })
+                        send_solution_to_chat(client, chat_id, parsed_model)
 
                     except Exception as e:
                         client.post(f"{TELEGRAM_API_URL}/sendMessage", json={
                             "chat_id": chat_id,
                             "text": f"❌ Lỗi khi giải bài toán: {str(e)}"
                         })
+                elif txt.lower().startswith("sua "):
+                    cache_file = f"/tmp/sbvl_{chat_id}.json"
+                    if not os.path.exists(cache_file):
+                        client.post(f"{TELEGRAM_API_URL}/sendMessage", json={
+                            "chat_id": chat_id,
+                            "text": "⚠️ Chưa có bài toán nào trong bộ nhớ tạm. Bạn hãy gửi ảnh đề bài trước nhé!"
+                        })
+                    else:
+                        try:
+                            with open(cache_file, "r", encoding="utf-8") as f:
+                                model = json.load(f)["model"]
+                            cmd = txt[4:].strip()
+                            if cmd.upper().startswith("P="):
+                                val = float(cmd.split("=", 1)[1])
+                                for pl in model.get("point_loads", []):
+                                    if abs(pl.get("Fy", 0.0)) > 1e-4:
+                                        pl["Fy"] = val
+                            elif cmd.lower().startswith("q="):
+                                val = float(cmd.split("=", 1)[1])
+                                for dl in model.get("distributed_loads", []):
+                                    dl["q"] = val
+                            elif cmd.upper().startswith("M="):
+                                val = float(cmd.split("=", 1)[1])
+                                for pl in model.get("point_loads", []):
+                                    if abs(pl.get("Mz", 0.0)) > 1e-4:
+                                        pl["Mz"] = val
+                            elif cmd.upper().startswith("L="):
+                                lens = [float(x) for x in cmd.split("=", 1)[1].split(",")]
+                                for idx_e, el in enumerate(model.get("elements", [])):
+                                    if idx_e < len(lens):
+                                        el["length"] = lens[idx_e]
+                                model = normalize_beam_coords(model)
+                            send_solution_to_chat(client, chat_id, model)
+                        except Exception as e:
+                            client.post(f"{TELEGRAM_API_URL}/sendMessage", json={
+                                "chat_id": chat_id,
+                                "text": f"❌ Lỗi cú pháp sửa ({str(e)}). Ví dụ đúng: sua P=-10 hoặc sua L=2,2,1"
+                            })
                 else:
                     client.post(f"{TELEGRAM_API_URL}/sendMessage", json={
                         "chat_id": chat_id,
