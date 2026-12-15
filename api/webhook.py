@@ -1,4 +1,8 @@
+
+
+
 import os
+os.environ["MPLCONFIGDIR"] = "/tmp/matplotlib"  # Ép matplotlib dùng thư mục /tmp được phép ghi trên Vercel
 import io
 import json
 import httpx
