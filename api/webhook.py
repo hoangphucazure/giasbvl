@@ -13,14 +13,14 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 TELEGRAM_API_URL = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 
 # ==========================================
-# 0. TẢI FONT UNICODE TIẾNG VIỆT VÀO /tmp
+# 0. TẢI FONT UNICODE TIẾNG VIỆT NHANH VÀO /tmp
 # ==========================================
 def get_vn_font(size: int = 20):
     font_path = "/tmp/Roboto-Regular.ttf"
     if not os.path.exists(font_path):
         try:
-            url = "https://github.com/googlefonts/roboto/raw/main/src/hinted/Roboto-Regular.ttf"
-            with httpx.Client(timeout=10.0, follow_redirects=True) as client:
+            url = "https://raw.githubusercontent.com/googlefonts/roboto/main/src/hinted/Roboto-Regular.ttf"
+            with httpx.Client(timeout=3.0, follow_redirects=True) as client:
                 r = client.get(url)
                 if r.status_code == 200:
                     with open(font_path, "wb") as f:
@@ -32,7 +32,7 @@ def get_vn_font(size: int = 20):
     return ImageFont.load_default()
 
 # ==========================================
-# 1. GỌI GEMINI REST API
+# 1. GỌI GEMINI REST API (TỐI ƯU TỐC ĐỘ)
 # ==========================================
 def get_available_models(client: httpx.Client) -> list:
     list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
@@ -43,27 +43,32 @@ def get_available_models(client: httpx.Client) -> list:
     for m in resp.json().get("models", []):
         if "generateContent" in m.get("supportedGenerationMethods", []):
             name = m["name"].replace("models/", "")
-            if "gemini" in name and not any(x in name for x in ["embedding", "aqa", "imagen", "veo", "tts"]):
+            if "gemini" in name and not any(x in name for x in ["embedding", "aqa", "imagen", "veo", "tts", "thinking"]):
                 models.append(name)
-    models.sort(key=lambda x: (0 if ("flash" in x or "hydro" in x) else 1, x))
+    models.sort(key=lambda x: (0 if ("flash" in x or "hydro" in x or "lite" in x) else 1, x))
     return models
 
-def call_gemini(payload: dict) -> str:
+def call_gemini(payload: dict, preferred_model: str = None):
     last_error = None
-    with httpx.Client(timeout=28.0) as client:
-        models_to_try = get_available_models(client)
-        if not models_to_try:
-            raise RuntimeError("API Key không có model Gemini nào hỗ trợ generateContent.")
-        for model_name in models_to_try[:5]:
+    with httpx.Client(timeout=45.0) as client:
+        if preferred_model:
+            models_to_try = [preferred_model]
+        else:
+            models_to_try = get_available_models(client)
+            if not models_to_try:
+                raise RuntimeError("API Key không có model Gemini nào hỗ trợ generateContent.")
+
+        for model_name in models_to_try[:4]:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
             resp = client.post(url, json=payload)
             if resp.status_code == 200:
                 result = resp.json()
-                return result["candidates"][0]["content"]["parts"][0]["text"]
+                text = result["candidates"][0]["content"]["parts"][0]["text"]
+                return text, model_name
             last_error = f"{model_name}: {resp.status_code} - {resp.text}"
     raise RuntimeError(last_error)
 
-def parse_image_with_gemini(img_bytes: bytes) -> dict:
+def parse_image_with_gemini(img_bytes: bytes):
     b64_img = base64.b64encode(img_bytes).decode("utf-8")
     prompt = """
     Bạn là kỹ sư kết cấu chuyên về Sức bền vật liệu.
@@ -91,34 +96,35 @@ def parse_image_with_gemini(img_bytes: bytes) -> dict:
         }],
         "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
     }
-    return json.loads(call_gemini(payload))
+    text, used_model = call_gemini(payload)
+    return json.loads(text), used_model
 
-def generate_explanation_text(model: dict, reactions: list, section_forces: list) -> str:
+def generate_explanation_text(model: dict, reactions: list, section_forces: list, preferred_model: str = None) -> str:
     prompt = f"""
-    Bạn là giảng viên môn Sức bền vật liệu tại trường đại học kỹ thuật Việt Nam.
-    Dựa trên dữ liệu hình học, tải trọng và KẾT QUẢ CHÍNH XÁC đã giải từ phương pháp phần tử hữu hạn dưới đây, hãy viết bài thuyết minh lời giải chi tiết, ngắn gọn, chuẩn mực theo trình tự giải tay:
-    1. Phân tích bậc siêu tĩnh và viết các phương trình cân bằng tĩnh học để tìm phản lực gối tựa (đối chiếu khớp với số liệu phản lực đã cho).
-    2. Chia đoạn thanh và viết biểu thức nội lực Q(z), M(z), N(z) trên từng đoạn từ trái sang phải, tính giá trị tại hai đầu mỗi đoạn.
-    3. Kết luận giá trị nội lực nguy hiểm (|Q|max, |M|max).
+    Viết thuyết minh giải bài toán Sức bền vật liệu ngắn gọn, súc tích, đúng trình tự giải tay dựa trên số liệu chính xác đã giải:
+    1. Phương trình cân bằng tìm phản lực gối tựa (khớp với số liệu phản lực đã cho).
+    2. Biểu thức nội lực Q(z), M(z), N(z) trên từng đoạn thanh từ trái sang phải và giá trị tại hai đầu đoạn.
+    3. Kết luận |Q|max, |M|max.
 
-    Yêu cầu định dạng:
-    - Viết bằng tiếng Việt có dấu rõ ràng, KHÔNG dùng ký hiệu LaTeX phức tạp (viết thẳng dạng Q(z) = 20 - 5z, M(z) = -2.5z^2 + 20z - 60, z^2).
-    - Không dùng dấu # hoặc ** markdown rườm rà.
+    Quy định định dạng:
+    - Tiếng Việt có dấu rõ ràng, viết thẳng công thức dạng Q(z) = 65 - 10z, M(z) = -5z^2 + 65z (không dùng LaTeX $, không dùng markdown ** hay #).
+    - Trình bày cô đọng dưới 350 từ.
 
-    Dữ liệu bài toán (JSON):
-    {json.dumps(model, ensure_ascii=False)}
-
-    Kết quả phản lực gối tựa đã giải chính xác:
-    {json.dumps(reactions, ensure_ascii=False)}
-
-    Giá trị nội lực hai đầu mỗi đoạn thanh đã giải chính xác:
-    {json.dumps(section_forces, ensure_ascii=False)}
+    Dữ liệu: {json.dumps(model, ensure_ascii=False)}
+    Phản lực: {json.dumps(reactions, ensure_ascii=False)}
+    Nội lực đầu-cuối đoạn: {json.dumps(section_forces, ensure_ascii=False)}
     """
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.2}
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200}
     }
-    return call_gemini(payload)
+    try:
+        text, _ = call_gemini(payload, preferred_model=preferred_model)
+        return text
+    except Exception:
+        # Dự phòng gọi lại không khóa model nếu model cũ bận
+        text, _ = call_gemini(payload)
+        return text
 
 # ==========================================
 # 2. GIẢI HỆ PHƯƠNG TRÌNH FEM 2D THUẦN PYTHON
@@ -367,7 +373,7 @@ def solve_structure(model: dict):
 # 3. TẠO FILE PDF THUYẾT MINH LỜI GIẢI
 # ==========================================
 def build_solution_pdf(explanation_text: str, reaction_text: str, images: dict) -> bytes:
-    W, H = 1240, 1754  # Khổ A4 150 DPI
+    W, H = 1240, 1754
     margin = 80
     font_title = get_vn_font(34)
     font_h2 = get_vn_font(24)
@@ -385,13 +391,11 @@ def build_solution_pdf(explanation_text: str, reaction_text: str, images: dict) 
         draw = ImageDraw.Draw(cur_page)
         y = margin
 
-    # Tiêu đề trang 1
     draw.text((margin, y), "THUYẾT MINH TÍNH TOÁN SỨC BỀN VẬT LIỆU", fill=(15, 45, 110), font=font_title)
     y += 55
     draw.line([(margin, y), (W - margin, y)], fill=(15, 45, 110), width=3)
     y += 25
 
-    # In phần phản lực gối tựa
     draw.text((margin, y), "I. TỔNG HỢP PHẢN LỰC GỐI TỰA", fill=(180, 30, 30), font=font_h2)
     y += 38
     for line in reaction_text.replace("✅", "").replace("*", "").replace("`", "").splitlines():
@@ -400,7 +404,6 @@ def build_solution_pdf(explanation_text: str, reaction_text: str, images: dict) 
             y += 30
     y += 20
 
-    # In lời giải chi tiết từng bước
     draw.text((margin, y), "II. TRÌNH TỰ GIẢI & BIỂU THỨC NỘI LỰC", fill=(180, 30, 30), font=font_h2)
     y += 38
 
@@ -416,7 +419,6 @@ def build_solution_pdf(explanation_text: str, reaction_text: str, images: dict) 
             draw.text((margin + 10, y), w_line, fill=(30, 30, 30), font=font_body)
             y += 30
 
-    # Sang trang mới vẽ 4 biểu đồ nội lực
     new_page()
     draw.text((margin, y), "III. BIỂU ĐỒ NỘI LỰC (N, Q, M)", fill=(180, 30, 30), font=font_h2)
     y += 45
@@ -426,7 +428,7 @@ def build_solution_pdf(explanation_text: str, reaction_text: str, images: dict) 
     for key in img_keys:
         pil_diag = Image.open(io.BytesIO(images[key])).convert("RGB")
         ratio = target_w / pil_diag.width
-        target_h = int(pil_diag.height * ratio * 0.72)  # Thu gọn chiều cao để xếp vừa 2-3 hình/trang
+        target_h = int(pil_diag.height * ratio * 0.72)
         pil_diag = pil_diag.resize((target_w, target_h), Image.Resampling.LANCZOS)
         if y + target_h > H - margin:
             new_page()
@@ -447,15 +449,14 @@ class handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-type", "application/json")
         self.end_headers()
-        self.wfile.write(json.dumps({"status": "SBVL AI Bot with PDF Solution is running on Vercel!"}).encode())
+        self.wfile.write(json.dumps({"status": "SBVL AI Bot with Fast PDF Solution is running!"}).encode())
 
     def do_POST(self):
         content_length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_length)
         data = json.loads(body.decode("utf-8"))
 
-        with httpx.Client(timeout=28.0) as client:
-            # TRƯỜNG HỢP 1: NGƯỜI DÙNG BẤM NÚT "XUẤT FILE PDF THUYẾT MINH"
+        with httpx.Client(timeout=45.0) as client:
             if "callback_query" in data:
                 cb = data["callback_query"]
                 cb_id = cb["id"]
@@ -478,8 +479,9 @@ class handler(BaseHTTPRequestHandler):
                             saved = json.load(f)
 
                         parsed_model = saved["model"]
+                        used_model = saved.get("used_model")
                         reaction_text, images, reactions_sum, forces_sum = solve_structure(parsed_model)
-                        explanation = generate_explanation_text(parsed_model, reactions_sum, forces_sum)
+                        explanation = generate_explanation_text(parsed_model, reactions_sum, forces_sum, preferred_model=used_model)
                         pdf_bytes = build_solution_pdf(explanation, reaction_text, images)
 
                         client.post(
@@ -493,7 +495,6 @@ class handler(BaseHTTPRequestHandler):
                             "text": f"❌ Lỗi khi tạo file PDF: {str(e)}"
                         })
 
-            # TRƯỜNG HỢP 2: NGƯỜI DÙNG GỬI ẢNH HOẶC TIN NHẮN
             elif "message" in data:
                 message = data["message"]
                 chat_id = message["chat"]["id"]
@@ -509,14 +510,12 @@ class handler(BaseHTTPRequestHandler):
                         file_path = file_info["result"]["file_path"]
                         img_bytes = client.get(f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{file_path}").content
 
-                        parsed_model = parse_image_with_gemini(img_bytes)
+                        parsed_model, used_model = parse_image_with_gemini(img_bytes)
                         reaction_text, images, _, _ = solve_structure(parsed_model)
 
-                        # Lưu tạm mô hình vào /tmp để nếu người dùng bấm nút PDF thì xuất ngay
                         with open(f"/tmp/sbvl_{chat_id}.json", "w", encoding="utf-8") as f:
-                            json.dump({"model": parsed_model}, f, ensure_ascii=False)
+                            json.dump({"model": parsed_model, "used_model": used_model}, f, ensure_ascii=False)
 
-                        # Gửi album 4 ảnh biểu đồ trước
                         media = [
                             {"type": "photo", "media": "attach://sodo.png", "caption": "1. Sơ đồ tính AI nhận diện"},
                             {"type": "photo", "media": "attach://lucdoc_N.png", "caption": "2. Biểu đồ lực dọc (N)"},
@@ -530,7 +529,6 @@ class handler(BaseHTTPRequestHandler):
                             files=files
                         )
 
-                        # Gửi kết quả phản lực kèm nút bấm xuất PDF thuyết minh
                         reply_markup = {
                             "inline_keyboard": [[
                                 {"text": "📄 Xem thuyết minh lời giải (PDF)", "callback_data": "export_pdf"}
