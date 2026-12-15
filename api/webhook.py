@@ -373,7 +373,7 @@ class handler(BaseHTTPRequestHandler):
                 else:
                     client.post(f"{TELEGRAM_API_URL}/sendMessage", json={
                         "chat_id": chat_id,
-                        "text": "👋 Hãy gửi cho mình hình ảnh sơ đồ tính (dầm, khung phẳng có ghi rõ kích thước và lực), mình sẽ tính phản lực gối tựa và vẽ biểu đồ N, Q, M giúp bạn!"
+                        "text": "Hello, BOT giải SBVL\n Author: Hoàng Phúc"
                     })
 
         self.send_response(200)
