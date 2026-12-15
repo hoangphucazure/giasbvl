@@ -32,7 +32,7 @@ def get_vn_font(size: int = 20):
     return ImageFont.load_default()
 
 # ==========================================
-# 1. GỌI GEMINI REST API
+# 1. GỌI GEMINI REST API ĐỌC ẢNH SƠ ĐỒ TÍNH
 # ==========================================
 def get_available_models(client: httpx.Client) -> list:
     list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
@@ -47,24 +47,6 @@ def get_available_models(client: httpx.Client) -> list:
                 models.append(name)
     models.sort(key=lambda x: (0 if ("flash" in x or "hydro" in x or "lite" in x) else 1, x))
     return models
-
-def call_gemini_raw(payload: dict) -> str:
-    last_error = None
-    with httpx.Client(timeout=45.0) as client:
-        models_to_try = get_available_models(client)
-        if not models_to_try:
-            raise RuntimeError("API Key không có model Gemini nào hỗ trợ generateContent.")
-        for model_name in models_to_try[:5]:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
-            resp = client.post(url, json=payload)
-            if resp.status_code == 200:
-                result = resp.json()
-                parts = result.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                text = "".join(p.get("text", "") for p in parts)
-                if text.strip():
-                    return text
-            last_error = f"{model_name}: {resp.status_code} - {resp.text}"
-    raise RuntimeError(last_error or "Gemini không trả về nội dung.")
 
 def parse_image_with_gemini(img_bytes: bytes) -> dict:
     b64_img = base64.b64encode(img_bytes).decode("utf-8")
@@ -95,10 +77,184 @@ def parse_image_with_gemini(img_bytes: bytes) -> dict:
         }],
         "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
     }
-    return json.loads(call_gemini_raw(payload))
+    last_error = None
+    with httpx.Client(timeout=30.0) as client:
+        models_to_try = get_available_models(client)
+        if not models_to_try:
+            raise RuntimeError("API Key không có model Gemini nào hỗ trợ generateContent.")
+        for model_name in models_to_try[:5]:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            resp = client.post(url, json=payload)
+            if resp.status_code == 200:
+                result = resp.json()
+                text = result["candidates"][0]["content"]["parts"][0]["text"]
+                return json.loads(text)
+            last_error = f"{model_name}: {resp.status_code} - {resp.text}"
+    raise RuntimeError(last_error)
 
 # ==========================================
-# 2. GIẢI FEM 2D & TỰ SINH THUYẾT MINH CHUẨN SÁCH GIÁO KHOA
+# 2. VẼ SƠ ĐỒ TÁCH PHẦN MẶT CẮT (FREE BODY DIAGRAM)
+# ==========================================
+def draw_arrow(draw, x1, y1, x2, y2, color, width=3, head_len=10):
+    draw.line([(x1, y1), (x2, y2)], fill=color, width=width)
+    ang = math.atan2(y2 - y1, x2 - x1)
+    p1 = (x2 - head_len * math.cos(ang - math.pi / 6), y2 - head_len * math.sin(ang - math.pi / 6))
+    p2 = (x2 - head_len * math.cos(ang + math.pi / 6), y2 - head_len * math.sin(ang + math.pi / 6))
+    draw.polygon([(x2, y2), p1, p2], fill=color)
+
+def render_section_cut_diagram(model: dict, elem_results: list, cut_idx: int) -> Image.Image:
+    """
+    Vẽ hình tách phần cân bằng bên trái cho mặt cắt cut_idx (1-based)
+    Hiển thị đầy đủ: gối tựa/phản lực, ngoại lực trên các đoạn trước đó,
+    tọa độ z, mặt cắt O_i và 3 thành phần nội lực quy ước dương (N, Q, M).
+    """
+    W, H = 980, 270
+    img = Image.new("RGB", (W, H), (250, 252, 255))
+    draw = ImageDraw.Draw(img)
+    font = get_vn_font(16)
+    font_bold = get_vn_font(17)
+
+    # Khung viền nhẹ cho hình mặt cắt
+    draw.rectangle([2, 2, W - 3, H - 3], outline=(210, 220, 235), width=2)
+
+    nodes = model["nodes"]
+    node_map = {n["id"]: n for n in nodes}
+    node_label = {n["id"]: n.get("label") or f"N{n['id']}" for n in nodes}
+    q_map = {dl["element_id"]: dl["q"] for dl in model.get("distributed_loads", [])}
+    sup_map = {s["node_id"]: s["type"] for s in model.get("supports", [])}
+    pl_map = {}
+    for pl in model.get("point_loads", []):
+        nid = pl["node_id"]
+        pl_map.setdefault(nid, {"Fx": 0.0, "Fy": 0.0, "Mz": 0.0})
+        pl_map[nid]["Fx"] += pl.get("Fx", 0.0)
+        pl_map[nid]["Fy"] += pl.get("Fy", 0.0)
+        pl_map[nid]["Mz"] += pl.get("Mz", 0.0)
+
+    # Lấy chuỗi các đoạn từ đoạn 1 đến đoạn cut_idx, với điểm cắt nằm tại 65% chiều dài đoạn cut_idx
+    active_elems = elem_results[:cut_idx]
+    total_vis_len = sum(e["L"] for e in active_elems[:-1]) + 0.65 * active_elems[-1]["L"]
+    total_vis_len = max(total_vis_len, 0.5)
+
+    x_start_px = 130
+    x_end_px = 730
+    scale_x = (x_end_px - x_start_px) / total_vis_len
+    y_beam = 145
+
+    draw.text((16, 12), f"Sơ đồ tách phần cân bằng trái - Mặt cắt {cut_idx}-{cut_idx} (trọng tâm O{cut_idx}):", fill=(20, 50, 110), font=font_bold)
+
+    # Tính tọa độ X hiển thị cho các nút nằm bên trái mặt cắt
+    vis_node_x = {}
+    cur_len = 0.0
+    vis_node_x[active_elems[0]["n1_id"]] = x_start_px
+    for idx_e, er in enumerate(active_elems):
+        if idx_e < len(active_elems) - 1:
+            cur_len += er["L"]
+            vis_node_x[er["n2_id"]] = x_start_px + cur_len * scale_x
+        else:
+            # Vị trí mặt cắt nằm trong đoạn cuối
+            cut_x_px = x_start_px + (cur_len + 0.65 * er["L"]) * scale_x
+
+    # 1. Vẽ trục thanh từ đầu trái đến mặt cắt
+    draw.line([(x_start_px, y_beam), (cut_x_px, y_beam)], fill=(30, 30, 30), width=5)
+
+    # 2. Vẽ tải phân bố q trên từng đoạn đã đi qua (và đoạn đang cắt)
+    for idx_e, er in enumerate(active_elems):
+        e_id = er["e_idx"]
+        q = q_map.get(e_id, 0.0)
+        x1_p = vis_node_x[er["n1_id"]]
+        x2_p = vis_node_x[er["n2_id"]] if idx_e < len(active_elems) - 1 else cut_x_px
+        if abs(q) > 1e-4:
+            q_color = (210, 70, 30)
+            y_top = y_beam - 36 if q < 0 else y_beam + 36
+            draw.line([(x1_p, y_top), (x2_p, y_top)], fill=q_color, width=2)
+            n_arrows = max(3, int((x2_p - x1_p) / 28))
+            for k in range(n_arrows + 1):
+                ax = x1_p + (x2_p - x1_p) * k / n_arrows
+                if q < 0:
+                    draw_arrow(draw, ax, y_top, ax, y_beam - 4, q_color, width=1, head_len=6)
+                else:
+                    draw_arrow(draw, ax, y_top, ax, y_beam + 4, q_color, width=1, head_len=6)
+            draw.text(((x1_p + x2_p) / 2 - 30, y_top - 22 if q < 0 else y_top + 4), f"q={abs(q):.1f}", fill=q_color, font=font)
+
+    # 3. Vẽ gối tựa (hoặc phản lực thay thế) và ngoại lực tập trung tại các nút bên trái mặt cắt
+    for nid, px in vis_node_x.items():
+        lbl = node_label[nid]
+        draw.ellipse([px - 4, y_beam - 4, px + 4, y_beam + 4], fill=(0, 0, 0))
+        draw.text((px - 8, y_beam + 24), lbl, fill=(0, 0, 160), font=font_bold)
+
+        # Gối tựa / phản lực
+        if nid in sup_map:
+            stype = sup_map[nid]
+            r_col = (180, 0, 120)
+            if stype == "fixed":
+                # Vẽ tường ngàm bên trái
+                draw.line([(px, y_beam - 28), (px, y_beam + 28)], fill=(40, 40, 40), width=4)
+                for hy in range(y_beam - 24, y_beam + 25, 10):
+                    draw.line([(px - 10, hy + 6), (px, hy)], fill=(80, 80, 80), width=2)
+                draw_arrow(draw, px - 18, y_beam + 48, px - 18, y_beam + 8, r_col, width=2, head_len=8)
+                draw.text((px - 52, y_beam + 35), f"V{lbl}", fill=r_col, font=font)
+                draw.arc([px - 45, y_beam - 25, px - 15, y_beam + 25], start=110, end=250, fill=r_col, width=2)
+                draw.text((px - 75, y_beam - 28), f"M{lbl}", fill=r_col, font=font)
+            elif stype == "hinged":
+                draw.polygon([(px, y_beam + 4), (px - 10, y_beam + 20), (px + 10, y_beam + 20)], outline=(40, 40, 40), width=2)
+                draw_arrow(draw, px, y_beam + 55, px, y_beam + 22, r_col, width=2, head_len=8)
+                draw.text((px + 8, y_beam + 42), f"V{lbl}", fill=r_col, font=font)
+            elif stype == "roll":
+                draw.ellipse([px - 8, y_beam + 4, px + 8, y_beam + 20], outline=(40, 40, 40), width=2)
+                draw_arrow(draw, px, y_beam + 55, px, y_beam + 22, r_col, width=2, head_len=8)
+                draw.text((px + 8, y_beam + 42), f"V{lbl}", fill=r_col, font=font)
+
+        # Ngoại lực tập trung tại nút
+        if nid in pl_map:
+            fy = pl_map[nid]["Fy"]
+            mz = pl_map[nid]["Mz"]
+            p_col = (200, 20, 20)
+            if abs(fy) > 1e-4:
+                if fy < 0:
+                    draw_arrow(draw, px, y_beam - 58, px, y_beam - 6, p_col, width=3, head_len=9)
+                    draw.text((px + 6, y_beam - 62), f"P={abs(fy):.1f}", fill=p_col, font=font)
+                else:
+                    draw_arrow(draw, px, y_beam + 58, px, y_beam + 6, p_col, width=3, head_len=9)
+                    draw.text((px + 6, y_beam + 45), f"P={abs(fy):.1f}", fill=p_col, font=font)
+            if abs(mz) > 1e-4:
+                draw.arc([px - 22, y_beam - 22, px + 22, y_beam + 22], start=200, end=340, fill=p_col, width=2)
+                draw.text((px - 25, y_beam - 42), f"M={abs(mz):.1f}", fill=p_col, font=font)
+
+    # 4. Vẽ đường mặt cắt i-i và 3 thành phần nội lực quy ước dương (N, Q, M)
+    for dy in range(-32, 33, 10):
+        draw.line([(cut_x_px, y_beam + dy), (cut_x_px, y_beam + dy + 5)], fill=(220, 0, 0), width=2)
+    draw.text((cut_x_px - 18, y_beam - 52), f"{cut_idx}", fill=(220, 0, 0), font=font_bold)
+    draw.text((cut_x_px - 18, y_beam + 38), f"{cut_idx}", fill=(220, 0, 0), font=font_bold)
+    draw.text((cut_x_px - 24, y_beam + 8), f"O{cut_idx}", fill=(20, 20, 20), font=font)
+
+    # N (kéo sang phải)
+    draw_arrow(draw, cut_x_px + 6, y_beam, cut_x_px + 72, y_beam, (22, 160, 133), width=3, head_len=9)
+    draw.text((cut_x_px + 76, y_beam - 10), "N", fill=(22, 160, 133), font=font_bold)
+
+    # Q (hướng xuống dưới)
+    draw_arrow(draw, cut_x_px + 14, y_beam + 6, cut_x_px + 14, y_beam + 62, (41, 128, 185), width=3, head_len=9)
+    draw.text((cut_x_px + 22, y_beam + 48), "Q", fill=(41, 128, 185), font=font_bold)
+
+    # M (căng thớ dưới - ngược chiều kim đồng hồ ở mặt cắt phải)
+    draw.arc([cut_x_px - 26, y_beam - 34, cut_x_px + 38, y_beam + 34], start=-75, end=75, fill=(192, 57, 43), width=3)
+    draw_arrow(draw, cut_x_px + 18, y_beam - 31, cut_x_px + 8, y_beam - 34, (192, 57, 43), width=2, head_len=7)
+    draw.text((cut_x_px + 38, y_beam - 36), "M", fill=(192, 57, 43), font=font_bold)
+
+    # 5. Vẽ đường gióng kích thước các đoạn trước & tọa độ z
+    y_dim = 228
+    draw.line([(x_start_px, y_dim), (cut_x_px, y_dim)], fill=(90, 90, 90), width=1)
+    for idx_e, er in enumerate(active_elems):
+        x1_p = vis_node_x[er["n1_id"]]
+        x2_p = vis_node_x[er["n2_id"]] if idx_e < len(active_elems) - 1 else cut_x_px
+        draw.line([(x1_p, y_dim - 6), (x1_p, y_dim + 6)], fill=(90, 90, 90), width=2)
+        draw.line([(x2_p, y_dim - 6), (x2_p, y_dim + 6)], fill=(90, 90, 90), width=2)
+        dim_txt = f"{er['L']:.1f}m" if idx_e < len(active_elems) - 1 else "z"
+        draw.text(((x1_p + x2_p) / 2 - 12, y_dim + 4), dim_txt, fill=(40, 40, 40), font=font_bold)
+
+    return img
+
+# ==========================================
+# 3. GIẢI FEM 2D & TẠO CẤU TRÚC THUYẾT MINH CÓ HÌNH MẶT CẮT
 # ==========================================
 def solve_linear_system(A, b):
     n = len(b)
@@ -167,27 +323,31 @@ def fmt_poly_quad(a, b, c, var="z"):
             parts.append(f"{c:.2f}")
     return "".join(parts)
 
-def build_textbook_explanation(model: dict, reactions_info: list, elem_results: list, hyperstatic_deg: int, all_N: list, all_Q: list, all_M: list) -> str:
+def build_structured_blocks(model: dict, reactions_info: list, elem_results: list, hyperstatic_deg: int, all_N: list, all_Q: list, all_M: list) -> list:
+    """
+    Trả về danh sách các block nội dung để render PDF:
+    - {"type": "heading", "text": "..."}
+    - {"type": "text", "text": "..."}
+    - {"type": "image", "img": PIL.Image}
+    """
     nodes = model["nodes"]
     node_label = {n["id"]: n.get("label") or f"N{n['id']}" for n in nodes}
-    lines = []
+    blocks = []
 
     if hyperstatic_deg <= 0:
-        lines.append("BÀI TOÁN HỆ TĨNH ĐỊNH (Bậc siêu tĩnh n = 0) - GIẢI BẰNG PHƯƠNG PHÁP MẶT CẮT")
-        lines.append("")
-        lines.append("I. XÁC ĐỊNH PHẢN LỰC GỐI TỰA:")
-        lines.append("Thiết lập 3 phương trình cân bằng tĩnh học cho toàn hệ: Sum(Fx) = 0; Sum(Fy) = 0; Sum(M) = 0.")
+        blocks.append({"type": "heading", "text": "BÀI TOÁN HỆ TĨNH ĐỊNH (n = 0) - GIẢI BẰNG PHƯƠNG PHÁP MẶT CẮT"})
+        blocks.append({"type": "heading", "text": "I. XÁC ĐỊNH PHẢN LỰC GỐI TỰA:"})
+        blocks.append({"type": "text", "text": "Áp dụng 3 phương trình cân bằng tĩnh học cho toàn hệ: Sum(Fx) = 0; Sum(Fy) = 0; Sum(M) = 0:"})
         for r in reactions_info:
             lbl = node_label[r["node_id"]]
             if r["type"] == "fixed":
-                lines.append(f"- Tại ngàm {lbl}: H_{lbl} = {r['Fx']:.2f} kN ; V_{lbl} = {r['Fy']:.2f} kN ; M_{lbl} = {r['M']:.2f} kNm")
+                blocks.append({"type": "text", "text": f"- Tại ngàm {lbl}: H_{lbl} = {r['Fx']:.2f} kN ; V_{lbl} = {r['Fy']:.2f} kN ; M_{lbl} = {r['M']:.2f} kNm"})
             elif r["type"] == "hinged":
-                lines.append(f"- Tại gối cố định {lbl}: H_{lbl} = {r['Fx']:.2f} kN ; V_{lbl} = {r['Fy']:.2f} kN")
+                blocks.append({"type": "text", "text": f"- Tại gối cố định {lbl}: H_{lbl} = {r['Fx']:.2f} kN ; V_{lbl} = {r['Fy']:.2f} kN"})
             else:
-                lines.append(f"- Tại gối di động {lbl}: V_{lbl} = {r['Fy']:.2f} kN")
+                blocks.append({"type": "text", "text": f"- Tại gối di động {lbl}: V_{lbl} = {r['Fy']:.2f} kN"})
 
-        lines.append("")
-        lines.append("II. VIẾT BIỂU THỨC NỘI LỰC BẰNG PHƯƠNG PHÁP MẶT CẮT:")
+        blocks.append({"type": "heading", "text": "II. VIẾT BIỂU THỨC NỘI LỰC BẰNG PHƯƠNG PHÁP MẶT CẮT:"})
         for er in elem_results:
             e_idx = er["e_idx"]
             lbl1 = node_label[er["n1_id"]]
@@ -195,80 +355,63 @@ def build_textbook_explanation(model: dict, reactions_info: list, elem_results: 
             L = er["L"]
             q = er["q"]
             N1, Q1, M1 = er["N1"], er["Q1"], er["M1"]
-            N2, Q2, M2 = er["N2"], er["Q2"], er["M2"]
+            Q2, M2 = er["Q2"], er["M2"]
 
-            lines.append(f"_ Dùng mặt cắt m/c {e_idx}-{e_idx} qua đoạn {lbl1}{lbl2}, xét cân bằng phần bên trái (0 <= z <= {L:.2f} m):")
-            lines.append(f"  + Phương trình cân bằng lực dọc (Sum Fx = 0):")
-            lines.append(f"    => N_z(z) = {N1:.2f} (kN)")
-            lines.append(f"  + Phương trình cân bằng lực cắt (Sum Fy = 0):")
-            if abs(q) > 1e-4:
-                lines.append(f"    Qy(z) - Q_trai - q.z = 0  <=>  Qy(z) = {fmt_poly_linear(q, Q1, 'z')} (kN)")
-            else:
-                lines.append(f"    Qy(z) - Q_trai = 0  <=>  Qy(z) = {Q1:.2f} (kN)")
-            lines.append(f"  + Phương trình cân bằng momen tại trọng tâm mặt cắt O_{e_idx} (Sum M_/O{e_idx} = 0):")
-            if abs(q) > 1e-4:
-                lines.append(f"    Mx(z) - M_trai - Q_trai.z - (q.z^2)/2 = 0")
-                lines.append(f"    <=> Mx(z) = {fmt_poly_quad(0.5 * q, Q1, M1, 'z')} (kNm)")
-            else:
-                lines.append(f"    Mx(z) - M_trai - Q_trai.z = 0")
-                lines.append(f"    <=> Mx(z) = {fmt_poly_linear(Q1, M1, 'z')} (kNm)")
+            blocks.append({"type": "text", "text": f"_ Dùng mặt cắt m/c {e_idx}-{e_idx} qua đoạn {lbl1}{lbl2}, giữ trái (0 <= z <= {L:.2f} m):"})
+            # Chèn hình vẽ tách phần mặt cắt ngay dưới tiêu đề mặt cắt
+            cut_img = render_section_cut_diagram(model, elem_results, e_idx)
+            blocks.append({"type": "image", "img": cut_img})
 
-            lines.append(f"  * Thế cận hai đầu đoạn {lbl1}{lbl2}:")
-            lines.append(f"    {{ z = 0        => Mx = {M1:.2f} kNm ; Qy = {Q1:.2f} kN  (tại {lbl1})")
-            lines.append(f"    {{ z = {L:.2f} m  => Mx = {M2:.2f} kNm ; Qy = {Q2:.2f} kN  (tại {lbl2})")
+            blocks.append({"type": "text", "text": f"  + Cân bằng lực dọc (Sum Fx = 0):  Nz(z) = {N1:.2f} (kN)"})
+            if abs(q) > 1e-4:
+                blocks.append({"type": "text", "text": f"  + Cân bằng lực cắt (Sum Fy = 0):  Qy(z) - Q_trai - q.z = 0  <=>  Qy(z) = {fmt_poly_linear(q, Q1, 'z')} (kN)"})
+                blocks.append({"type": "text", "text": f"  + Cân bằng momen tại O_{e_idx} (Sum M_/O{e_idx} = 0):  Mx(z) - M_trai - Q_trai.z - (q.z^2)/2 = 0"})
+                blocks.append({"type": "text", "text": f"    <=> Mx(z) = {fmt_poly_quad(0.5 * q, Q1, M1, 'z')} (kNm)"})
+            else:
+                blocks.append({"type": "text", "text": f"  + Cân bằng lực cắt (Sum Fy = 0):  Qy(z) = {Q1:.2f} (kN)"})
+                blocks.append({"type": "text", "text": f"  + Cân bằng momen tại O_{e_idx} (Sum M_/O{e_idx} = 0):  Mx(z) = {fmt_poly_linear(Q1, M1, 'z')} (kNm)"})
+
+            blocks.append({"type": "text", "text": f"  * Thế cận hai đầu đoạn {lbl1}{lbl2}:"})
+            blocks.append({"type": "text", "text": f"    {{ z = 0        => Mx = {M1:.2f} kNm ; Qy = {Q1:.2f} kN  (tại {lbl1})"})
+            blocks.append({"type": "text", "text": f"    {{ z = {L:.2f} m  => Mx = {M2:.2f} kNm ; Qy = {Q2:.2f} kN  (tại {lbl2})"})
             if abs(q) > 1e-5:
                 z_ext = -Q1 / q
                 if 0.0 < z_ext < L:
                     m_ext = M1 + Q1 * z_ext + 0.5 * q * z_ext * z_ext
-                    lines.append(f"    => Cực trị tại z = {z_ext:.2f} m (Qy = 0): Mx_cuc_tri = {m_ext:.2f} kNm")
-            lines.append("")
+                    blocks.append({"type": "text", "text": f"    => Cực trị tại z = {z_ext:.2f} m (Qy = 0): Mx_cuc_tri = {m_ext:.2f} kNm"})
     else:
-        lines.append(f"BÀI TOÁN HỆ SIÊU TĨNH (Bậc siêu tĩnh n = {hyperstatic_deg}) - PHƯƠNG PHÁP LỰC & NHÂN BIỂU ĐỒ")
-        lines.append("")
-        lines.append("I. XÁC ĐỊNH BẬC SIÊU TĨNH & CHỌN HỆ CƠ BẢN:")
-        lines.append(f"- Tổng số liên kết tựa quy đổi C_tựa trừ 3 phương trình cân bằng tĩnh học => Bậc siêu tĩnh n = {hyperstatic_deg}.")
-        lines.append(f"- Chọn hệ cơ bản tĩnh định bằng cách loại bỏ {hyperstatic_deg} liên kết thừa và thay bằng các ẩn lực X_1..X_{hyperstatic_deg}.")
-        lines.append(f"- Hệ phương trình chính tắc của Phương pháp lực:")
+        blocks.append({"type": "heading", "text": f"BÀI TOÁN HỆ SIÊU TĨNH (Bậc siêu tĩnh n = {hyperstatic_deg}) - PHƯƠNG PHÁP LỰC"})
+        blocks.append({"type": "heading", "text": "I. XÁC ĐỊNH BẬC SIÊU TĨNH & PHƯƠNG TRÌNH CHÍNH TẮC:"})
+        blocks.append({"type": "text", "text": f"- Tổng số phản lực liên kết tựa trừ 3 phương trình cân bằng tĩnh học => Bậc siêu tĩnh n = {hyperstatic_deg}."})
+        blocks.append({"type": "text", "text": f"- Loại bỏ {hyperstatic_deg} liên kết thừa để được hệ cơ bản tĩnh định, thay bằng các ẩn lực X_1..X_{hyperstatic_deg}."})
         if hyperstatic_deg == 1:
-            lines.append("  delta_11 . X_1 + Delta_1P = 0")
+            blocks.append({"type": "text", "text": "- Phương trình chính tắc Phương pháp lực:  delta_11 . X_1 + Delta_1P = 0"})
         else:
-            lines.append("  Sum(delta_ij . X_j) + Delta_iP = 0   (i = 1, 2, ..., n)")
-        lines.append("- Các hệ số delta_ij và số hạng tự do Delta_iP được tính bằng công thức nhân biểu đồ Vereshchagin:")
-        lines.append("  delta_ij = Sum [ (Omega_i . y_cj) / EI ]  ;  Delta_iP = Sum [ (Omega_P . y_ci) / EI ]")
-        lines.append("- Sau khi giải hệ phương trình chính tắc tìm được các ẩn X_i, nội lực cuối cùng được xác định theo nguyên lý cộng tác dụng:")
-        lines.append("  M = M_ngang_1 . X_1 + ... + M_ngang_n . X_n + M_P^0")
-        lines.append("")
-        lines.append("II. KẾT QUẢ PHẢN LỰC GỐI TỰA SAU KHI GIẢI SIÊU TĨNH:")
+            blocks.append({"type": "text", "text": "- Hệ phương trình chính tắc Phương pháp lực:  Sum(delta_ij . X_j) + Delta_iP = 0"})
+        blocks.append({"type": "text", "text": "- Nhân biểu đồ Vereshchagin: delta_ij = Sum[(Omega_i . y_cj)/EI] ; Delta_iP = Sum[(Omega_P . y_ci)/EI]."})
+        blocks.append({"type": "text", "text": "- Cộng tác dụng biểu đồ: M = M_ngang_1.X_1 + ... + M_ngang_n.X_n + M_P^0."})
+
+        blocks.append({"type": "heading", "text": "II. PHẢN LỰC GỐI TỰA & BIỂU THỨC NỘI LỰC CUỐI CÙNG:"})
         for r in reactions_info:
             lbl = node_label[r["node_id"]]
-            lines.append(f"- Tại nút {lbl} ({r['type']}): H_{lbl} = {r['Fx']:.2f} kN ; V_{lbl} = {r['Fy']:.2f} kN ; M_{lbl} = {r['M']:.2f} kNm")
-        lines.append("")
-        lines.append("III. BIỂU THỨC & GIÁ TRỊ NỘI LỰC CUỐI CÙNG TRÊN CÁC ĐOẠN THANH:")
+            blocks.append({"type": "text", "text": f"- Tại nút {lbl} ({r['type']}): H_{lbl} = {r['Fx']:.2f} kN ; V_{lbl} = {r['Fy']:.2f} kN ; M_{lbl} = {r['M']:.2f} kNm"})
         for er in elem_results:
-            e_idx = er["e_idx"]
             lbl1 = node_label[er["n1_id"]]
             lbl2 = node_label[er["n2_id"]]
-            L = er["L"]
-            q = er["q"]
+            L, q = er["L"], er["q"]
             Q1, M1, Q2, M2 = er["Q1"], er["M1"], er["Q2"], er["M2"]
-            lines.append(f"- Đoạn {lbl1}{lbl2} (L = {L:.2f} m, 0 <= z <= {L:.2f} m):")
-            lines.append(f"  + Qy(z) = {fmt_poly_linear(q, Q1, 'z')} (kN)  => Tại {lbl1}: {Q1:.2f} kN ; Tại {lbl2}: {Q2:.2f} kN")
-            lines.append(f"  + Mx(z) = {fmt_poly_quad(0.5 * q, Q1, M1, 'z')} (kNm) => Tại {lbl1}: {M1:.2f} kNm ; Tại {lbl2}: {M2:.2f} kNm")
-            if abs(q) > 1e-5:
-                z_ext = -Q1 / q
-                if 0.0 < z_ext < L:
-                    m_ext = M1 + Q1 * z_ext + 0.5 * q * z_ext * z_ext
-                    lines.append(f"  + Cực trị tại z = {z_ext:.2f} m (Qy = 0): Mx = {m_ext:.2f} kNm")
+            blocks.append({"type": "text", "text": f"- Đoạn {lbl1}{lbl2} (L = {L:.2f} m, 0 <= z <= {L:.2f} m):"})
+            blocks.append({"type": "text", "text": f"  + Qy(z) = {fmt_poly_linear(q, Q1, 'z')} (kN)  => Tại {lbl1}: {Q1:.2f} kN ; Tại {lbl2}: {Q2:.2f} kN"})
+            blocks.append({"type": "text", "text": f"  + Mx(z) = {fmt_poly_quad(0.5 * q, Q1, M1, 'z')} (kNm) => Tại {lbl1}: {M1:.2f} kNm ; Tại {lbl2}: {M2:.2f} kNm"})
 
     max_N_abs = max(abs(v) for v in all_N) if all_N else 0.0
     max_Q_abs = max(abs(v) for v in all_Q) if all_Q else 0.0
     max_M_abs = max(abs(v) for v in all_M) if all_M else 0.0
-    lines.append("")
-    lines.append("KẾT LUẬN GIÁ TRỊ NỘI LỰC NGUY HIỂM:")
-    lines.append(f"- Lực dọc lớn nhất:   |N|_max = {max_N_abs:.2f} kN")
-    lines.append(f"- Lực cắt lớn nhất:   |Q|_max = {max_Q_abs:.2f} kN")
-    lines.append(f"- Momen uốn lớn nhất: |M|_max = {max_M_abs:.2f} kNm")
-    return "\n".join(lines)
+    blocks.append({"type": "heading", "text": "KẾT LUẬN GIÁ TRỊ NỘI LỰC NGUY HIỂM:"})
+    blocks.append({"type": "text", "text": f"- Lực dọc lớn nhất:   |N|_max = {max_N_abs:.2f} kN"})
+    blocks.append({"type": "text", "text": f"- Lực cắt lớn nhất:   |Q|_max = {max_Q_abs:.2f} kN"})
+    blocks.append({"type": "text", "text": f"- Momen uốn lớn nhất: |M|_max = {max_M_abs:.2f} kNm"})
+    return blocks
 
 def solve_structure(model: dict):
     nodes = model["nodes"]
@@ -338,7 +481,6 @@ def solve_structure(model: dict):
         elif sup["type"] == "roll":
             fixed_dofs.add(3*idx+1)
 
-    # Bậc siêu tĩnh ngoài = tổng phản lực tựa - 3 phương trình cân bằng tĩnh học
     hyperstatic_deg = max(0, len(fixed_dofs) - 3)
 
     free_dofs = [d for d in range(ndof) if d not in fixed_dofs]
@@ -388,7 +530,7 @@ def solve_structure(model: dict):
             "N1": Ns[0], "N2": Ns[-1], "Q1": Qs[0], "Q2": Qs[-1], "M1": Ms[0], "M2": Ms[-1]
         })
 
-    explanation_text = build_textbook_explanation(
+    blocks = build_structured_blocks(
         model, reactions_info, elem_results, hyperstatic_deg, all_N, all_Q, all_M
     )
 
@@ -477,12 +619,12 @@ def solve_structure(model: dict):
         "luccat_Q.png": render_diagram("Q", "3. BIỂU ĐỒ LỰC CẮT Q (kN)", (52, 152, 219, 70), (41, 128, 185)),
         "momen_M.png": render_diagram("M", "4. BIỂU ĐỒ MOMEN UỐN M (kNm - Vẽ thớ căng)", (231, 76, 60, 70), (192, 57, 43)),
     }
-    return reaction_text, images, explanation_text
+    return reaction_text, images, blocks
 
 # ==========================================
-# 3. TẠO FILE PDF THUYẾT MINH LỜI GIẢI
+# 4. TẠO FILE PDF THUYẾT MINH LỜI GIẢI CÓ HÌNH MẶT CẮT
 # ==========================================
-def build_solution_pdf(explanation_text: str, images: dict) -> bytes:
+def build_solution_pdf(blocks: list, images: dict) -> bytes:
     W, H = 1240, 1754
     margin = 75
     font_title = get_vn_font(32)
@@ -506,30 +648,38 @@ def build_solution_pdf(explanation_text: str, images: dict) -> bytes:
     draw.line([(margin, y), (W - margin, y)], fill=(15, 45, 110), width=3)
     y += 25
 
-    for raw_line in explanation_text.splitlines():
-        if not raw_line.strip():
-            y += 12
-            continue
-        is_heading = raw_line.startswith(("I.", "II.", "III.", "BÀI TOÁN", "KẾT LUẬN"))
-        if is_heading:
-            if y > H - margin - 80:
+    target_w = W - 2 * margin
+    for blk in blocks:
+        btype = blk["type"]
+        if btype == "heading":
+            if y > H - margin - 90:
                 new_page()
-            draw.text((margin, y), raw_line.strip(), fill=(180, 30, 30), font=font_h2)
-            y += 35
-        else:
-            wrapped = textwrap.wrap(raw_line, width=96)
+            y += 10
+            draw.text((margin, y), blk["text"], fill=(180, 30, 30), font=font_h2)
+            y += 36
+        elif btype == "text":
+            wrapped = textwrap.wrap(blk["text"], width=96)
             for w_line in wrapped:
                 if y > H - margin - 40:
                     new_page()
                 draw.text((margin + 10, y), w_line, fill=(25, 25, 25), font=font_body)
                 y += 28
+        elif btype == "image":
+            cut_img = blk["img"]
+            ratio = (target_w * 0.94) / cut_img.width
+            cw = int(cut_img.width * ratio)
+            ch = int(cut_img.height * ratio)
+            cut_resized = cut_img.resize((cw, ch), Image.Resampling.LANCZOS)
+            if y + ch > H - margin:
+                new_page()
+            cur_page.paste(cut_resized, (margin + 20, y))
+            y += ch + 14
 
     new_page()
-    draw.text((margin, y), "BIỂU ĐỒ NỘI LỰC (N, Q, M)", fill=(180, 30, 30), font=font_h2)
+    draw.text((margin, y), "BIỂU ĐỒ NỘI LỰC TỔNG HỢP (N, Q, M)", fill=(180, 30, 30), font=font_h2)
     y += 40
 
     img_keys = ["sodo.png", "lucdoc_N.png", "luccat_Q.png", "momen_M.png"]
-    target_w = W - 2 * margin
     for key in img_keys:
         pil_diag = Image.open(io.BytesIO(images[key])).convert("RGB")
         ratio = target_w / pil_diag.width
@@ -547,14 +697,14 @@ def build_solution_pdf(explanation_text: str, images: dict) -> bytes:
     return pdf_buf.getvalue()
 
 # ==========================================
-# 4. SERVERLESS HANDLER CHUẨN CỦA VERCEL
+# 5. SERVERLESS HANDLER CHUẨN CỦA VERCEL
 # ==========================================
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-type", "application/json")
         self.end_headers()
-        self.wfile.write(json.dumps({"status": "SBVL AI Bot is running!"}).encode())
+        self.wfile.write(json.dumps({"status": "SBVL AI Bot with Section-Cut Diagrams is running!"}).encode())
 
     def do_POST(self):
         content_length = int(self.headers.get("Content-Length", 0))
@@ -580,12 +730,12 @@ class handler(BaseHTTPRequestHandler):
                             saved = json.load(f)
 
                         parsed_model = saved["model"]
-                        _, images, explanation_text = solve_structure(parsed_model)
-                        pdf_bytes = build_solution_pdf(explanation_text, images)
+                        _, images, blocks = solve_structure(parsed_model)
+                        pdf_bytes = build_solution_pdf(blocks, images)
 
                         client.post(
                             f"{TELEGRAM_API_URL}/sendDocument",
-                            data={"chat_id": str(chat_id), "caption": "📄 File PDF thuyết minh lời giải chi tiết & biểu đồ N, Q, M"},
+                            data={"chat_id": str(chat_id), "caption": "📄 File PDF thuyết minh lời giải (có sơ đồ mặt cắt) & biểu đồ N, Q, M"},
                             files={"document": ("Thuyet_Minh_Giai_SBVL.pdf", pdf_bytes, "application/pdf")}
                         )
                     except Exception as e:
