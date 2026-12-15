@@ -13,14 +13,14 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 TELEGRAM_API_URL = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 
 # ==========================================
-# 0. TẢI FONT UNICODE TIẾNG VIỆT NHANH VÀO /tmp
+# 0. TẢI FONT UNICODE TIẾNG VIỆT VÀO /tmp
 # ==========================================
 def get_vn_font(size: int = 20):
     font_path = "/tmp/Roboto-Regular.ttf"
     if not os.path.exists(font_path):
         try:
             url = "https://raw.githubusercontent.com/googlefonts/roboto/main/src/hinted/Roboto-Regular.ttf"
-            with httpx.Client(timeout=3.0, follow_redirects=True) as client:
+            with httpx.Client(timeout=4.0, follow_redirects=True) as client:
                 r = client.get(url)
                 if r.status_code == 200:
                     with open(font_path, "wb") as f:
@@ -32,7 +32,7 @@ def get_vn_font(size: int = 20):
     return ImageFont.load_default()
 
 # ==========================================
-# 1. GỌI GEMINI REST API (TỐI ƯU TỐC ĐỘ & ĐẦY ĐỦ CHỮ)
+# 1. GỌI GEMINI REST API ĐỌC ẢNH SƠ ĐỒ TÍNH
 # ==========================================
 def get_available_models(client: httpx.Client) -> list:
     list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
@@ -48,27 +48,7 @@ def get_available_models(client: httpx.Client) -> list:
     models.sort(key=lambda x: (0 if ("flash" in x or "hydro" in x or "lite" in x) else 1, x))
     return models
 
-def call_gemini(payload: dict, preferred_model: str = None):
-    last_error = None
-    with httpx.Client(timeout=45.0) as client:
-        if preferred_model:
-            models_to_try = [preferred_model]
-        else:
-            models_to_try = get_available_models(client)
-            if not models_to_try:
-                raise RuntimeError("API Key không có model Gemini nào hỗ trợ generateContent.")
-
-        for model_name in models_to_try[:4]:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
-            resp = client.post(url, json=payload)
-            if resp.status_code == 200:
-                result = resp.json()
-                text = result["candidates"][0]["content"]["parts"][0]["text"]
-                return text, model_name
-            last_error = f"{model_name}: {resp.status_code} - {resp.text}"
-    raise RuntimeError(last_error)
-
-def parse_image_with_gemini(img_bytes: bytes):
+def parse_image_with_gemini(img_bytes: bytes) -> dict:
     b64_img = base64.b64encode(img_bytes).decode("utf-8")
     prompt = """
     Bạn là kỹ sư kết cấu chuyên về Sức bền vật liệu.
@@ -94,47 +74,25 @@ def parse_image_with_gemini(img_bytes: bytes):
                 {"inline_data": {"mime_type": "image/jpeg", "data": b64_img}}
             ]
         }],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-            "maxOutputTokens": 4096
-        }
+        "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
     }
-    text, used_model = call_gemini(payload)
-    return json.loads(text), used_model
-
-def generate_explanation_text(model: dict, reactions: list, section_forces: list, preferred_model: str = None) -> str:
-    prompt = f"""
-    Viết thuyết minh giải bài toán Sức bền vật liệu ngắn gọn, đầy đủ 3 phần theo trình tự giải tay dựa trên số liệu chính xác đã giải:
-    1. Phương trình cân bằng tìm phản lực gối tựa (khớp với số liệu phản lực đã cho).
-    2. Biểu thức nội lực Q(z), M(z), N(z) trên từng đoạn thanh từ trái sang phải và giá trị tại hai đầu đoạn.
-    3. Kết luận |Q|max, |M|max.
-
-    Quy định định dạng:
-    - Tiếng Việt có dấu rõ ràng, viết thẳng công thức dạng Q(z) = 20 - 5z, M(z) = -2.5z^2 + 20z - 60 (không dùng LaTeX $, không dùng markdown ** hay #).
-
-    Dữ liệu: {json.dumps(model, ensure_ascii=False)}
-    Phản lực: {json.dumps(reactions, ensure_ascii=False)}
-    Nội lực đầu-cuối đoạn: {json.dumps(section_forces, ensure_ascii=False)}
-    """
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": 0.2,
-            "maxOutputTokens": 8192,
-            "thinkingConfig": {"thinkingBudget": 0}
-        }
-    }
-    try:
-        text, _ = call_gemini(payload, preferred_model=preferred_model)
-        return text
-    except Exception:
-        payload["generationConfig"].pop("thinkingConfig", None)
-        text, _ = call_gemini(payload)
-        return text
+    last_error = None
+    with httpx.Client(timeout=30.0) as client:
+        models_to_try = get_available_models(client)
+        if not models_to_try:
+            raise RuntimeError("API Key không có model Gemini nào hỗ trợ generateContent.")
+        for model_name in models_to_try[:5]:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            resp = client.post(url, json=payload)
+            if resp.status_code == 200:
+                result = resp.json()
+                text = result["candidates"][0]["content"]["parts"][0]["text"]
+                return json.loads(text)
+            last_error = f"{model_name}: {resp.status_code} - {resp.text}"
+    raise RuntimeError(last_error)
 
 # ==========================================
-# 2. GIẢI HỆ PHƯƠNG TRÌNH FEM 2D THUẦN PYTHON
+# 2. GIẢI FEM 2D & TỰ SINH THUYẾT MINH CHI TIẾT
 # ==========================================
 def solve_linear_system(A, b):
     n = len(b)
@@ -172,6 +130,38 @@ def mat_mul(A, B):
 
 def transpose(A):
     return [list(col) for col in zip(*A)]
+
+def fmt_poly_linear(a, b, var="z"):
+    # Biểu diễn a*z + b gọn gàng
+    parts = []
+    if abs(a) > 1e-4:
+        parts.append(f"{a:.2f}{var}")
+    if abs(b) > 1e-4 or not parts:
+        if parts:
+            sign = "+" if b >= 0 else "-"
+            parts.append(f" {sign} {abs(b):.2f}")
+        else:
+            parts.append(f"{b:.2f}")
+    return "".join(parts)
+
+def fmt_poly_quad(a, b, c, var="z"):
+    # Biểu diễn a*z^2 + b*z + c gọn gàng
+    parts = []
+    if abs(a) > 1e-4:
+        parts.append(f"{a:.2f}{var}^2")
+    if abs(b) > 1e-4:
+        if parts:
+            sign = "+" if b >= 0 else "-"
+            parts.append(f" {sign} {abs(b):.2f}{var}")
+        else:
+            parts.append(f"{b:.2f}{var}")
+    if abs(c) > 1e-4 or not parts:
+        if parts:
+            sign = "+" if c >= 0 else "-"
+            parts.append(f" {sign} {abs(c):.2f}")
+        else:
+            parts.append(f"{c:.2f}")
+    return "".join(parts)
 
 def solve_structure(model: dict):
     nodes = model["nodes"]
@@ -232,6 +222,7 @@ def solve_structure(model: dict):
         elem_data.append((e_idx, el["node_start"], el["node_end"], x1, y1, x2, y2, L, c, s, k_loc, T, dofs, f_loc_eq, q))
 
     fixed_dofs = set()
+    sup_vn = {"fixed": "Ngàm cứng", "hinged": "Gối cố định", "roll": "Gối di động"}
     for sup in model.get("supports", []):
         idx = node_map[sup["node_id"]]
         if sup["type"] == "fixed":
@@ -254,20 +245,28 @@ def solve_structure(model: dict):
     R_global = [KU[d] - F[d] for d in range(ndof)]
 
     lines = ["✅ *KẾT QUẢ PHẢN LỰC GỐI TỰA:*"]
-    reactions_summary = []
+    exp_lines = []
+    exp_lines.append("1. PHÂN TÍCH SƠ ĐỒ TÍNH & PHẢN LỰC GỐI TỰA:")
+    exp_lines.append(f"- Hệ kết cấu gồm {len(nodes)} nút và {len(elem_data)} đoạn thanh.")
     for sup in model.get("supports", []):
         idx = node_map[sup["node_id"]]
-        rx = round(R_global[3*idx] if (3*idx) in fixed_dofs else 0.0, 2)
-        ry = round(R_global[3*idx+1] if (3*idx+1) in fixed_dofs else 0.0, 2)
-        rm = round(R_global[3*idx+2] if (3*idx+2) in fixed_dofs else 0.0, 2)
+        rx = R_global[3*idx] if (3*idx) in fixed_dofs else 0.0
+        ry = R_global[3*idx+1] if (3*idx+1) in fixed_dofs else 0.0
+        rm = R_global[3*idx+2] if (3*idx+2) in fixed_dofs else 0.0
         lines.append(f"• Nút {sup['node_id']} ({sup['type']}): Fx = `{rx:.2f}` kN | Fy = `{ry:.2f}` kN | M = `{rm:.2f}` kNm")
-        reactions_summary.append({"node_id": sup["node_id"], "type": sup["type"], "Fx_kN": rx, "Fy_kN": ry, "M_kNm": rm})
+        ten_goi = sup_vn.get(sup["type"], sup["type"])
+        exp_lines.append(f"- Tại Nút {sup['node_id']} ({ten_goi}):")
+        exp_lines.append(f"  + Phản lực ngang: H_{sup['node_id']} = {rx:.2f} kN")
+        exp_lines.append(f"  + Phản lực đứng:  V_{sup['node_id']} = {ry:.2f} kN")
+        if sup["type"] == "fixed":
+            exp_lines.append(f"  + Momen ngàm:     M_{sup['node_id']} = {rm:.2f} kNm")
     reaction_text = "\n".join(lines)
+
+    exp_lines.append("")
+    exp_lines.append("2. BIỂU THỨC NỘI LỰC TRÊN TỪNG ĐOẠN THANH (Tọa độ địa phương z tính từ đầu đoạn):")
 
     segments = []
     all_N, all_Q, all_M = [], [], []
-    section_forces_summary = []
-
     for (e_idx, n1_id, n2_id, x1, y1, x2, y2, L, c, s, k_loc, T, dofs, f_loc_eq, q) in elem_data:
         u_e = [U[d] for d in dofs]
         u_loc = mat_vec_mul(T, u_e)
@@ -283,12 +282,33 @@ def solve_structure(model: dict):
         all_Q.extend(Qs)
         all_M.extend(Ms)
         segments.append((x1, y1, x2, y2, L, c, s, xs, Ns, Qs, Ms))
-        section_forces_summary.append({
-            "element": f"Đoạn {e_idx} (Nút {n1_id} -> Nút {n2_id}, L={L:.2f}m)",
-            "N_dau_cuoi_kN": [round(Ns[0], 2), round(Ns[-1], 2)],
-            "Q_dau_cuoi_kN": [round(Qs[0], 2), round(Qs[-1], 2)],
-            "M_dau_cuoi_kNm": [round(Ms[0], 2), round(Ms[-1], 2)],
-        })
+
+        q_expr = fmt_poly_linear(q, Q1, "z")
+        m_expr = fmt_poly_quad(0.5 * q, Q1, M1, "z")
+        exp_lines.append(f"* Đoạn {e_idx} (Nút {n1_id} -> Nút {n2_id}, chiều dài L = {L:.2f} m, điều kiện 0 <= z <= {L:.2f} m):")
+        exp_lines.append(f"  - Tải phân bố trên đoạn: q = {q:.2f} kN/m")
+        exp_lines.append(f"  - Lực dọc:   N(z) = {N1:.2f} (kN)")
+        exp_lines.append(f"  - Lực cắt:   Q(z) = {q_expr} (kN)")
+        exp_lines.append(f"    => Tại z = 0: Q = {Qs[0]:.2f} kN  |  Tại z = {L:.2f} m: Q = {Qs[-1]:.2f} kN")
+        exp_lines.append(f"  - Momen uốn: M(z) = {m_expr} (kNm)")
+        exp_lines.append(f"    => Tại z = 0: M = {Ms[0]:.2f} kNm |  Tại z = {L:.2f} m: M = {Ms[-1]:.2f} kNm")
+        # Kiểm tra cực trị nếu Q đổi dấu trong đoạn
+        if abs(q) > 1e-5:
+            z_ext = -Q1 / q
+            if 0.0 < z_ext < L:
+                m_ext = M1 + Q1 * z_ext + 0.5 * q * z_ext * z_ext
+                exp_lines.append(f"    => Cực trị tại z = {z_ext:.2f} m (Q = 0): M_cuc_tri = {m_ext:.2f} kNm")
+        exp_lines.append("")
+
+    max_N_abs = max(abs(v) for v in all_N) if all_N else 0.0
+    max_Q_abs = max(abs(v) for v in all_Q) if all_Q else 0.0
+    max_M_abs = max(abs(v) for v in all_M) if all_M else 0.0
+
+    exp_lines.append("3. TỔNG HỢP GIÁ TRỊ NỘI LỰC LỚN NHẤT:")
+    exp_lines.append(f"- Lực dọc lớn nhất:   |N|_max = {max_N_abs:.2f} kN")
+    exp_lines.append(f"- Lực cắt lớn nhất:   |Q|_max = {max_Q_abs:.2f} kN")
+    exp_lines.append(f"- Momen uốn lớn nhất: |M|_max = {max_M_abs:.2f} kNm")
+    explanation_text = "\n".join(exp_lines)
 
     def render_diagram(mode: str, title: str, fill_rgb: tuple, line_rgb: tuple) -> bytes:
         W, H = 900, 450
@@ -374,7 +394,7 @@ def solve_structure(model: dict):
         "luccat_Q.png": render_diagram("Q", "3. BIỂU ĐỒ LỰC CẮT Q (kN)", (52, 152, 219, 70), (41, 128, 185)),
         "momen_M.png": render_diagram("M", "4. BIỂU ĐỒ MOMEN UỐN M (kNm - Vẽ thớ căng)", (231, 76, 60, 70), (192, 57, 43)),
     }
-    return reaction_text, images, reactions_summary, section_forces_summary
+    return reaction_text, images, explanation_text
 
 # ==========================================
 # 3. TẠO FILE PDF THUYẾT MINH LỜI GIẢI
@@ -401,33 +421,28 @@ def build_solution_pdf(explanation_text: str, reaction_text: str, images: dict) 
     draw.text((margin, y), "THUYẾT MINH TÍNH TOÁN SỨC BỀN VẬT LIỆU", fill=(15, 45, 110), font=font_title)
     y += 55
     draw.line([(margin, y), (W - margin, y)], fill=(15, 45, 110), width=3)
-    y += 25
-
-    draw.text((margin, y), "I. TỔNG HỢP PHẢN LỰC GỐI TỰA", fill=(180, 30, 30), font=font_h2)
-    y += 38
-    for line in reaction_text.replace("✅", "").replace("*", "").replace("`", "").splitlines():
-        if line.strip():
-            draw.text((margin + 15, y), line.strip(), fill=(20, 20, 20), font=font_body)
-            y += 30
-    y += 20
-
-    draw.text((margin, y), "II. TRÌNH TỰ GIẢI & BIỂU THỨC NỘI LỰC", fill=(180, 30, 30), font=font_h2)
-    y += 38
+    y += 28
 
     for raw_line in explanation_text.splitlines():
-        clean_line = raw_line.replace("**", "").replace("###", "").replace("##", "").strip()
-        if not clean_line:
+        if not raw_line.strip():
             y += 14
             continue
-        wrapped = textwrap.wrap(clean_line, width=92)
-        for w_line in wrapped:
-            if y > H - margin - 40:
+        is_heading = raw_line[:2] in ["1.", "2.", "3."]
+        if is_heading:
+            if y > H - margin - 80:
                 new_page()
-            draw.text((margin + 10, y), w_line, fill=(30, 30, 30), font=font_body)
-            y += 30
+            draw.text((margin, y), raw_line.strip(), fill=(180, 30, 30), font=font_h2)
+            y += 38
+        else:
+            wrapped = textwrap.wrap(raw_line, width=92)
+            for w_line in wrapped:
+                if y > H - margin - 40:
+                    new_page()
+                draw.text((margin + 12, y), w_line, fill=(25, 25, 25), font=font_body)
+                y += 30
 
     new_page()
-    draw.text((margin, y), "III. BIỂU ĐỒ NỘI LỰC (N, Q, M)", fill=(180, 30, 30), font=font_h2)
+    draw.text((margin, y), "4. BIỂU ĐỒ NỘI LỰC (N, Q, M)", fill=(180, 30, 30), font=font_h2)
     y += 45
 
     img_keys = ["sodo.png", "lucdoc_N.png", "luccat_Q.png", "momen_M.png"]
@@ -456,14 +471,14 @@ class handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-type", "application/json")
         self.end_headers()
-        self.wfile.write(json.dumps({"status": "SBVL AI Bot with Full PDF Solution is running!"}).encode())
+        self.wfile.write(json.dumps({"status": "SBVL AI Bot with Instant PDF Solution is running!"}).encode())
 
     def do_POST(self):
         content_length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_length)
         data = json.loads(body.decode("utf-8"))
 
-        with httpx.Client(timeout=45.0) as client:
+        with httpx.Client(timeout=35.0) as client:
             if "callback_query" in data:
                 cb = data["callback_query"]
                 cb_id = cb["id"]
@@ -477,19 +492,13 @@ class handler(BaseHTTPRequestHandler):
                         "text": "⚠️ Phiên làm việc tạm đã hết hạn, bạn vui lòng gửi lại ảnh đề bài để mình xuất PDF nhé!"
                     })
                 else:
-                    client.post(f"{TELEGRAM_API_URL}/sendMessage", json={
-                        "chat_id": chat_id,
-                        "text": "📝 Đang biên soạn thuyết minh từng bước và xuất file PDF..."
-                    })
                     try:
                         with open(cache_file, "r", encoding="utf-8") as f:
                             saved = json.load(f)
 
                         parsed_model = saved["model"]
-                        used_model = saved.get("used_model")
-                        reaction_text, images, reactions_sum, forces_sum = solve_structure(parsed_model)
-                        explanation = generate_explanation_text(parsed_model, reactions_sum, forces_sum, preferred_model=used_model)
-                        pdf_bytes = build_solution_pdf(explanation, reaction_text, images)
+                        reaction_text, images, explanation_text = solve_structure(parsed_model)
+                        pdf_bytes = build_solution_pdf(explanation_text, reaction_text, images)
 
                         client.post(
                             f"{TELEGRAM_API_URL}/sendDocument",
@@ -517,11 +526,11 @@ class handler(BaseHTTPRequestHandler):
                         file_path = file_info["result"]["file_path"]
                         img_bytes = client.get(f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{file_path}").content
 
-                        parsed_model, used_model = parse_image_with_gemini(img_bytes)
-                        reaction_text, images, _, _ = solve_structure(parsed_model)
+                        parsed_model = parse_image_with_gemini(img_bytes)
+                        reaction_text, images, _ = solve_structure(parsed_model)
 
                         with open(f"/tmp/sbvl_{chat_id}.json", "w", encoding="utf-8") as f:
-                            json.dump({"model": parsed_model, "used_model": used_model}, f, ensure_ascii=False)
+                            json.dump({"model": parsed_model}, f, ensure_ascii=False)
 
                         media = [
                             {"type": "photo", "media": "attach://sodo.png", "caption": "1. Sơ đồ tính AI nhận diện"},
