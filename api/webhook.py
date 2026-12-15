@@ -842,7 +842,7 @@ class handler(BaseHTTPRequestHandler):
 
                         reply_markup = {
                             "inline_keyboard": [[
-                                {"text": "📄 Bú đáp án", "callback_data": "export_pdf"}
+                                {"text": "📄 Xem thuyết minh lời giải (PDF)", "callback_data": "export_pdf"}
                             ]]
                         }
                         client.post(f"{TELEGRAM_API_URL}/sendMessage", json={
