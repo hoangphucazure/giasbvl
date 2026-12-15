@@ -67,7 +67,6 @@ def draw_math_text(draw: ImageDraw.ImageDraw, pos: tuple, text: str, font_size: 
             draw.text((x, y + dy), token, fill=fill, font=f_sub)
             x += draw.textlength(token, font=f_sub) + 1
         else:
-            # Gom cụm ký tự thường để vẽ liền mạch sắc nét
             j = i + 1
             while j < n and text[j] not in ("_", "^"):
                 j += 1
@@ -103,10 +102,38 @@ def get_available_models(client: httpx.Client) -> list:
     for m in resp.json().get("models", []):
         if "generateContent" in m.get("supportedGenerationMethods", []):
             name = m["name"].replace("models/", "")
-            if "gemini" in name and not any(x in name for x in ["embedding", "aqa", "imagen", "veo", "tts", "thinking"]):
+            if "gemini" in name and not any(x in name for x in ["embedding", "aqa", "imagen", "image", "veo", "tts", "thinking", "exp", "preview"]):
                 models.append(name)
-    models.sort(key=lambda x: (0 if ("flash" in x or "hydro" in x or "lite" in x) else 1, x))
+
+    def priority(m_name):
+        if "2.5-flash" in m_name and "lite" not in m_name:
+            return 0
+        if "2.0-flash" in m_name and "lite" not in m_name:
+            return 1
+        if "flash" in m_name:
+            return 2
+        return 3
+
+    models.sort(key=lambda x: (priority(x), x))
     return models
+
+def call_gemini_raw(payload: dict) -> str:
+    last_error = None
+    with httpx.Client(timeout=45.0) as client:
+        models_to_try = get_available_models(client)
+        if not models_to_try:
+            raise RuntimeError("API Key không có model Gemini nào hỗ trợ generateContent.")
+        for model_name in models_to_try[:12]:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            resp = client.post(url, json=payload)
+            if resp.status_code == 200:
+                result = resp.json()
+                parts = result.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                text = "".join(p.get("text", "") for p in parts)
+                if text.strip():
+                    return text
+            last_error = f"{model_name}: {resp.status_code} - {resp.text[:180]}"
+    raise RuntimeError(last_error or "Gemini không trả về nội dung.")
 
 def parse_image_with_gemini(img_bytes: bytes) -> dict:
     b64_img = base64.b64encode(img_bytes).decode("utf-8")
@@ -137,20 +164,7 @@ def parse_image_with_gemini(img_bytes: bytes) -> dict:
         }],
         "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
     }
-    last_error = None
-    with httpx.Client(timeout=30.0) as client:
-        models_to_try = get_available_models(client)
-        if not models_to_try:
-            raise RuntimeError("API Key không có model Gemini nào hỗ trợ generateContent.")
-        for model_name in models_to_try[:5]:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
-            resp = client.post(url, json=payload)
-            if resp.status_code == 200:
-                result = resp.json()
-                text = result["candidates"][0]["content"]["parts"][0]["text"]
-                return json.loads(text)
-            last_error = f"{model_name}: {resp.status_code} - {resp.text}"
-    raise RuntimeError(last_error)
+    return json.loads(call_gemini_raw(payload))
 
 # ==========================================
 # 2. VẼ SƠ ĐỒ TÁCH PHẦN MẶT CẮT (FREE BODY DIAGRAM)
@@ -378,10 +392,6 @@ def fmt_poly_quad(a: float, b: float, c: float, var: str = "z") -> str:
     return "".join(parts)
 
 def build_structured_blocks(model: dict, reactions_info: list, elem_results: list, hyperstatic_deg: int, all_N: list, all_Q: list, all_M: list) -> list:
-    """
-    Sinh các block thuyết minh dùng ký hiệu toán học chuẩn:
-    ∑, ⇔, ⇒, ≤, ·, z^{2}, M_{x}, Q_{y}, N_{z}, O_{1}, ngoặc nhọn 2 dòng { ...
-    """
     nodes = model["nodes"]
     node_label = {n["id"]: n.get("label") or f"N_{{{n['id']}}}" for n in nodes}
     blocks = []
@@ -422,7 +432,6 @@ def build_structured_blocks(model: dict, reactions_info: list, elem_results: lis
                 blocks.append({"type": "text", "text": f"  +, ∑F_{y} = 0  ⇔  Q_{y}(z) = {fmt_num(Q1)} (kN)"})
                 blocks.append({"type": "text", "text": f"  +, ∑M_{{/O{e_idx}}} = 0  ⇔  M_{x}(z) = {fmt_poly_linear(Q1, M1, 'z')} (kNm)"})
 
-            # Block ngoặc nhọn 2 dòng thế cận chuẩn giáo trình
             blocks.append({
                 "type": "brace_pair",
                 "line1": f"z = 0          ⇒  M_{x} = {fmt_num(M1)} kNm ;  Q_{y} = {fmt_num(Q1)} kN  (tại {lbl1})",
@@ -721,7 +730,6 @@ def build_solution_pdf(blocks: list, images: dict) -> bytes:
         elif btype == "brace_pair":
             if y > H - margin - 75:
                 new_page()
-            # Vẽ ngoặc nhọn lớn { cao 2 dòng giống sách giáo khoa
             draw.text((margin + 22, y - 4), "{", fill=(20, 20, 20), font=font_brace)
             draw_math_text(draw, (margin + 52, y + 2), blk["line1"], font_size=19, fill=(20, 60, 120))
             draw_math_text(draw, (margin + 52, y + 32), blk["line2"], font_size=19, fill=(20, 60, 120))
