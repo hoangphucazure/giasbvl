@@ -14,6 +14,23 @@ TELEGRAM_API_URL = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 # ==========================================
 # 1. GỌI GEMINI REST API ĐỌC ẢNH SƠ ĐỒ TÍNH
 # ==========================================
+def get_available_models(client: httpx.Client) -> list:
+    # Tự động hỏi Google xem API Key này đang mở những model nào
+    list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
+    resp = client.get(list_url)
+    if resp.status_code != 200:
+        raise RuntimeError(f"Không lấy được danh sách model ({resp.status_code}): {resp.text}")
+    models = []
+    for m in resp.json().get("models", []):
+        if "generateContent" in m.get("supportedGenerationMethods", []):
+            name = m["name"].replace("models/", "")
+            # Ưu tiên các dòng flash / hydro / pro mới nhất, tránh model embedding/tts
+            if "gemini" in name and not any(x in name for x in ["embedding", "aqa", "imagen", "veo", "tts"]):
+                models.append(name)
+    # Ưu tiên dòng flash/hydro chạy nhanh trước
+    models.sort(key=lambda x: (0 if ("flash" in x or "hydro" in x) else 1, x))
+    return models
+
 def parse_image_with_gemini(img_bytes: bytes) -> dict:
     b64_img = base64.b64encode(img_bytes).decode("utf-8")
 
@@ -48,15 +65,13 @@ def parse_image_with_gemini(img_bytes: bytes) -> dict:
         }
     }
 
-    models_to_try = [
-        "gemini-2.0-flash",
-        "gemini-2.5-pro",
-        "gemini-1.5-flash"
-    ]
-
     last_error = None
     with httpx.Client(timeout=25.0) as client:
-        for model_name in models_to_try:
+        models_to_try = get_available_models(client)
+        if not models_to_try:
+            raise RuntimeError("API Key không có model Gemini nào hỗ trợ generateContent.")
+
+        for model_name in models_to_try[:5]:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
             resp = client.post(url, json=payload)
             if resp.status_code == 200:
@@ -196,7 +211,6 @@ def solve_structure(model: dict):
         lines.append(f"• Nút {sup['node_id']} ({sup['type']}): Fx = `{rx:.2f}` kN | Fy = `{ry:.2f}` kN | M = `{rm:.2f}` kNm")
     reaction_text = "\n".join(lines)
 
-    # Tính nội lực dọc thanh
     segments = []
     all_N, all_Q, all_M = [], [], []
     for (x1, y1, x2, y2, L, c, s, k_loc, T, dofs, f_loc_eq, q) in elem_data:
@@ -215,7 +229,6 @@ def solve_structure(model: dict):
         all_M.extend(Ms)
         segments.append((x1, y1, x2, y2, L, c, s, xs, Ns, Qs, Ms))
 
-    # Vẽ biểu đồ bằng Pillow (PIL)
     def render_diagram(mode: str, title: str, fill_rgb: tuple, line_rgb: tuple) -> bytes:
         W, H = 900, 450
         img = Image.new("RGB", (W, H), (255, 255, 255))
@@ -273,7 +286,6 @@ def solve_structure(model: dict):
                     tx, ty = diag_pts[k]
                     draw.text((tx + 4, ty - 12), f"{real_arr[k]:.2f}", fill=line_rgb, font=font)
 
-        # Vẽ nút & gối
         for n in nodes:
             px, py = to_px(n["x"], n["y"])
             draw.ellipse([px - 4, py - 4, px + 4, py + 4], fill=(0, 0, 0))
