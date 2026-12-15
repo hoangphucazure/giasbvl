@@ -1,0 +1,7 @@
+fastapi
+httpx
+google-genai
+anastruct
+pydantic
+pillow
+matplotlib
