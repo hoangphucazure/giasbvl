@@ -399,7 +399,7 @@ def build_structured_blocks(model: dict, reactions_info: list, elem_results: lis
     if hyperstatic_deg <= 0:
         blocks.append({"type": "heading", "text": "BÀI TOÁN HỆ TĨNH ĐỊNH (n = 0) — PHƯƠNG PHÁP MẶT CẮT"})
         blocks.append({"type": "heading", "text": "I. XÁC ĐỊNH PHẢN LỰC GỐI TỰA:"})
-        blocks.append({"type": "text", "text": "Thiết lập các phương trình cân bằng tĩnh học cho toàn hệ: ∑F_{x} = 0 ;  ∑F_{y} = 0 ;  ∑M = 0:"})
+        blocks.append({"type": "text", "text": "Thiết lập các phương trình cân bằng tĩnh học cho toàn hệ: ∑F_{{x}} = 0 ;  ∑F_{{y}} = 0 ;  ∑M = 0:"})
         for r in reactions_info:
             lbl = node_label[r["node_id"]]
             if r["type"] == "fixed":
@@ -423,26 +423,26 @@ def build_structured_blocks(model: dict, reactions_info: list, elem_results: lis
             cut_img = render_section_cut_diagram(model, elem_results, e_idx)
             blocks.append({"type": "image", "img": cut_img})
 
-            blocks.append({"type": "text", "text": f"  +, ∑F_{x} = 0  ⇔  N_{z}(z) = {fmt_num(N1)} (kN)"})
+            blocks.append({"type": "text", "text": f"  +, ∑F_{{x}} = 0  ⇔  N_{{z}}(z) = {fmt_num(N1)} (kN)"})
             if abs(q) > 1e-4:
-                blocks.append({"type": "text", "text": f"  +, ∑F_{y} = 0  ⇔  Q_{y}(z) - Q_{{trái}} - q·z = 0  ⇔  Q_{y}(z) = {fmt_poly_linear(q, Q1, 'z')} (kN)"})
-                blocks.append({"type": "text", "text": f"  +, ∑M_{{/O{e_idx}}} = 0  ⇔  M_{x}(z) - M_{{trái}} - Q_{{trái}}·z - (q·z^{{2}})/2 = 0"})
-                blocks.append({"type": "text", "text": f"      ⇔  M_{x}(z) = {fmt_poly_quad(0.5 * q, Q1, M1, 'z')} (kNm)"})
+                blocks.append({"type": "text", "text": f"  +, ∑F_{{y}} = 0  ⇔  Q_{{y}}(z) - Q_{{trái}} - q·z = 0  ⇔  Q_{{y}}(z) = {fmt_poly_linear(q, Q1, 'z')} (kN)"})
+                blocks.append({"type": "text", "text": f"  +, ∑M_{{/O{e_idx}}} = 0  ⇔  M_{{x}}(z) - M_{{trái}} - Q_{{trái}}·z - (q·z^{{2}})/2 = 0"})
+                blocks.append({"type": "text", "text": f"      ⇔  M_{{x}}(z) = {fmt_poly_quad(0.5 * q, Q1, M1, 'z')} (kNm)"})
             else:
-                blocks.append({"type": "text", "text": f"  +, ∑F_{y} = 0  ⇔  Q_{y}(z) = {fmt_num(Q1)} (kN)"})
-                blocks.append({"type": "text", "text": f"  +, ∑M_{{/O{e_idx}}} = 0  ⇔  M_{x}(z) = {fmt_poly_linear(Q1, M1, 'z')} (kNm)"})
+                blocks.append({"type": "text", "text": f"  +, ∑F_{{y}} = 0  ⇔  Q_{{y}}(z) = {fmt_num(Q1)} (kN)"})
+                blocks.append({"type": "text", "text": f"  +, ∑M_{{/O{e_idx}}} = 0  ⇔  M_{{x}}(z) = {fmt_poly_linear(Q1, M1, 'z')} (kNm)"})
 
             blocks.append({
                 "type": "brace_pair",
-                "line1": f"z = 0          ⇒  M_{x} = {fmt_num(M1)} kNm ;  Q_{y} = {fmt_num(Q1)} kN  (tại {lbl1})",
-                "line2": f"z = {fmt_num(L)} m      ⇒  M_{x} = {fmt_num(M2)} kNm ;  Q_{y} = {fmt_num(Q2)} kN  (tại {lbl2})"
+                "line1": f"z = 0          ⇒  M_{{x}} = {fmt_num(M1)} kNm ;  Q_{{y}} = {fmt_num(Q1)} kN  (tại {lbl1})",
+                "line2": f"z = {fmt_num(L)} m      ⇒  M_{{x}} = {fmt_num(M2)} kNm ;  Q_{{y}} = {fmt_num(Q2)} kN  (tại {lbl2})"
             })
 
             if abs(q) > 1e-5:
                 z_ext = -Q1 / q
                 if 0.0 < z_ext < L:
                     m_ext = M1 + Q1 * z_ext + 0.5 * q * z_ext * z_ext
-                    blocks.append({"type": "text", "text": f"      ⇒ Cực trị tại z = {fmt_num(z_ext)} m (khi Q_{y} = 0):  M_{{x,cực trị}} = {fmt_num(m_ext)} kNm"})
+                    blocks.append({"type": "text", "text": f"      ⇒ Cực trị tại z = {fmt_num(z_ext)} m (khi Q_{{y}} = 0):  M_{{x,cực trị}} = {fmt_num(m_ext)} kNm"})
     else:
         blocks.append({"type": "heading", "text": f"BÀI TOÁN HỆ SIÊU TĨNH (Bậc siêu tĩnh n = {hyperstatic_deg}) — PHƯƠNG PHÁP LỰC"})
         blocks.append({"type": "heading", "text": "I. XÁC ĐỊNH BẬC SIÊU TĨNH & PHƯƠNG TRÌNH CHÍNH TẮC:"})
@@ -453,7 +453,7 @@ def build_structured_blocks(model: dict, reactions_info: list, elem_results: lis
         else:
             blocks.append({"type": "text", "text": "• Hệ phương trình chính tắc Phương pháp lực:   ∑(δ_{{ij}}·X_{{j}}) + Δ_{{iP}} = 0"})
         blocks.append({"type": "text", "text": "• Nhân biểu đồ Vereshchagin:   δ_{{ij}} = ∑[(Ω_{{i}}·y_{{cj}}) / EI]  ;   Δ_{{iP}} = ∑[(Ω_{{P}}·y_{{ci}}) / EI]."})
-        blocks.append({"type": "text", "text": "• Nguyên lý cộng tác dụng:   M = M̄_{{1}}·X_{{1}} + ... + M̄_{{{hyperstatic_deg}}}·X_{{{hyperstatic_deg}}} + M_{{P}}^{{0}}."})
+        blocks.append({"type": "text", "text": f"• Nguyên lý cộng tác dụng:   M = M̄_{{1}}·X_{{1}} + ... + M̄_{{{hyperstatic_deg}}}·X_{{{hyperstatic_deg}}} + M_{{P}}^{{0}}."})
 
         blocks.append({"type": "heading", "text": "II. PHẢN LỰC GỐI TỰA & BIỂU THỨC NỘI LỰC CUỐI CÙNG:"})
         for r in reactions_info:
@@ -465,8 +465,8 @@ def build_structured_blocks(model: dict, reactions_info: list, elem_results: lis
             L, q = er["L"], er["q"]
             Q1, M1, Q2, M2 = er["Q1"], er["M1"], er["Q2"], er["M2"]
             blocks.append({"type": "text", "text": f"• Đoạn {lbl1}{lbl2} (L = {fmt_num(L)} m,  0 ≤ z ≤ {fmt_num(L)} m):"})
-            blocks.append({"type": "text", "text": f"  + Q_{y}(z) = {fmt_poly_linear(q, Q1, 'z')} (kN)   ⇒  Tại {lbl1}: {fmt_num(Q1)} kN ;  Tại {lbl2}: {fmt_num(Q2)} kN"})
-            blocks.append({"type": "text", "text": f"  + M_{x}(z) = {fmt_poly_quad(0.5 * q, Q1, M1, 'z')} (kNm)  ⇒  Tại {lbl1}: {fmt_num(M1)} kNm ;  Tại {lbl2}: {fmt_num(M2)} kNm"})
+            blocks.append({"type": "text", "text": f"  + Q_{{y}}(z) = {fmt_poly_linear(q, Q1, 'z')} (kN)   ⇒  Tại {lbl1}: {fmt_num(Q1)} kN ;  Tại {lbl2}: {fmt_num(Q2)} kN"})
+            blocks.append({"type": "text", "text": f"  + M_{{x}}(z) = {fmt_poly_quad(0.5 * q, Q1, M1, 'z')} (kNm)  ⇒  Tại {lbl1}: {fmt_num(M1)} kNm ;  Tại {lbl2}: {fmt_num(M2)} kNm"})
 
     max_N_abs = max(abs(v) for v in all_N) if all_N else 0.0
     max_Q_abs = max(abs(v) for v in all_Q) if all_Q else 0.0
