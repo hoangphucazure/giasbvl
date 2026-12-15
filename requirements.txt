@@ -1,7 +1,7 @@
 fastapi
 httpx
 google-genai
-anastruct
+numpy
 pydantic
 pillow
 matplotlib
